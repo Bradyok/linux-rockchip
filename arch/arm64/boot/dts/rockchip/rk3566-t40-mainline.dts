@@ -1,0 +1,477 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/* T40 mainline boot candidate. Board wiring is from the captured stock T40
+ * flattened DT, not an EVB include. See README.md for the boot chain.
+ */
+/dts-v1/;
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/pinctrl/rockchip.h>
+#include <dt-bindings/soc/rockchip,vop2.h>
+#include "rk3566.dtsi"
+/* NOVA_T40_BOOTARGS, generated per build by tools/kernel/t40_bootargs.py: see /chosen.
+ * Both builders write it next to the DTB they are about to build, so a plain `cpp` of this
+ * file without one of them fails here, loudly, instead of producing the wrong root.
+ */
+#include "rk3566-t40-bootargs.h"
+
+/ {
+    model = "NovaStar T40 mainline boot candidate";
+    compatible = "novastar,t40", "rockchip,rk3566";
+    aliases {
+        /* ethernet1, never ethernet0: the stock U-Boot writes `local-mac-address` per alias
+         * number from vendor storage LAN_MAC_ID (id 3, two MACs), and the factory 54:b5:6c
+         * address of this port is the SECOND one -- the one the BSP dwmac-rk fallback also picks
+         * by register address (gmac1 = 0xfe010000 = id 1, rk_get_eth_addr) and the one the stock
+         * and BSP DTs alias as ethernet1 (live BSP unit 2YHA23621N3A10043499: DT and eth0 both
+         * 54:b5:6c:0f:94:11). As ethernet0 the port took slot 0, a locally administered random
+         * address: a unit on this DTB joined the LAN as 86:7b:e7:2d:f5:c6 (UniFi, 2026-09-08..13).
+         * tests/test_t40_eth_mac_alias.py holds it. */
+        ethernet1 = &gmac1;
+        mmc0 = &sdmmc0;
+        mmc1 = &sdmmc1;
+        mmc2 = &sdhci;
+        i2c0 = &i2c0;
+        i2c1 = &i2c1;
+        i2c2 = &i2c2;
+        i2c3 = &i2c3;
+        spi3 = &spi3;
+    };
+    chosen {
+        stdout-path = "serial2:1500000n8";
+        /* The command line is not a board property: `rootfstype=` names the filesystem of
+         * the image being flashed (btrfs on the unit, ext4 still buildable), so it is
+         * rendered per build by tools/kernel/t40_bootargs.py -- which is also where every
+         * token and the reason for it is written down, dw_hdmi.rgb_limited_range=0 (the
+         * one that keeps black at 0 on the wall) included. Naming a filesystem here is what
+         * forced every btrfs DTB to be a hand-edit of the built DTB, so the flashed image
+         * could not be rebuilt from this repository.
+         * Same arrangement as models/tu15/dts/rk3566-tu15-mainline.dts:27 (NOVA_TU15_BOOTARGS).
+         */
+        bootargs = NOVA_T40_BOOTARGS;
+    };
+    dc_12v: dc-12v {
+        compatible = "regulator-fixed";
+        regulator-name = "dc_12v";
+        regulator-min-microvolt = <12000000>;
+        regulator-max-microvolt = <12000000>;
+        regulator-always-on;
+        regulator-boot-on;
+    };
+    vcc3v3_sys: vcc3v3-sys {
+        compatible = "regulator-fixed";
+        regulator-name = "vcc3v3_sys";
+        regulator-min-microvolt = <3300000>;
+        regulator-max-microvolt = <3300000>;
+        regulator-always-on;
+        regulator-boot-on;
+        vin-supply = <&dc_12v>;
+    };
+    vcc5v0_sys: vcc5v0-sys {
+        compatible = "regulator-fixed";
+        regulator-name = "vcc5v0_sys";
+        regulator-min-microvolt = <5000000>;
+        regulator-max-microvolt = <5000000>;
+        regulator-always-on;
+        regulator-boot-on;
+        vin-supply = <&dc_12v>;
+    };
+    vcc5v0_host: vcc5v0-host-regulator {
+        compatible = "regulator-fixed";
+        regulator-name = "vcc5v0_host";
+        enable-active-high;
+        gpio = <&gpio0 RK_PA6 GPIO_ACTIVE_HIGH>;
+        pinctrl-names = "default";
+        pinctrl-0 = <&vcc5v0_host_en>;
+        regulator-always-on;
+    };
+    sdio_pwrseq: sdio-pwrseq {
+        compatible = "mmc-pwrseq-simple";
+        clocks = <&rk809 1>;
+        clock-names = "ext_clock";
+        pinctrl-names = "default";
+        pinctrl-0 = <&wifi_enable_h>;
+        post-power-on-delay-ms = <200>;
+        reset-gpios = <&gpio2 RK_PB4 GPIO_ACTIVE_LOW>;
+    };
+    hdmi-con {
+        compatible = "hdmi-connector";
+        type = "a";
+        port { hdmi_con_in: endpoint { remote-endpoint = <&hdmi_out_con>; }; };
+    };
+    fpga-phy {
+        compatible = "nova,fpga_phy";
+        mdck-gpios = <&gpio4 RK_PB3 GPIO_ACTIVE_HIGH>;
+        mdio-gpios = <&gpio4 RK_PB2 GPIO_ACTIVE_HIGH>;
+        reset-gpios = <&gpio3 RK_PD5 GPIO_ACTIVE_HIGH>;
+    };
+    rk809-sound {
+        compatible = "simple-audio-card";
+        simple-audio-card,name = "T40-RK809";
+        simple-audio-card,format = "i2s";
+        simple-audio-card,mclk-fs = <256>;
+        simple-audio-card,cpu { sound-dai = <&i2s1_8ch>; };
+        simple-audio-card,codec { sound-dai = <&rk809>; };
+    };
+};
+
+&cpu0 { cpu-supply = <&vdd_cpu>; };
+&cpu1 { cpu-supply = <&vdd_cpu>; };
+&cpu2 { cpu-supply = <&vdd_cpu>; };
+&cpu3 { cpu-supply = <&vdd_cpu>; };
+
+&i2c0 {
+    status = "okay";
+    vdd_cpu: regulator@41 {
+        compatible = "silergy,syr827";
+        reg = <0x41>;
+        vin-supply = <&vcc5v0_sys>;
+        regulator-name = "vdd_cpu";
+        regulator-min-microvolt = <712500>;
+        regulator-max-microvolt = <1390000>;
+        regulator-ramp-delay = <2300>;
+        regulator-always-on;
+        regulator-boot-on;
+        fcs,suspend-voltage-selector = <1>;
+        regulator-state-mem { regulator-off-in-suspend; };
+    };
+    rk809: pmic@20 {
+        compatible = "rockchip,rk809";
+        reg = <0x20>;
+        interrupt-parent = <&gpio0>;
+        interrupts = <RK_PA3 IRQ_TYPE_LEVEL_LOW>;
+        #clock-cells = <1>;
+        #sound-dai-cells = <0>;
+        clocks = <&cru I2S1_MCLKOUT_TX>;
+        clock-names = "mclk";
+        assigned-clocks = <&cru I2S1_MCLKOUT_TX>;
+        assigned-clock-parents = <&cru CLK_I2S1_8CH_TX>;
+        clock-output-names = "rk808-clkout1", "rk808-clkout2";
+        pinctrl-names = "default";
+        pinctrl-0 = <&pmic_int_l &i2s1m0_mclk>;
+        system-power-controller;
+        wakeup-source;
+        vcc1-supply = <&vcc3v3_sys>;
+        vcc2-supply = <&vcc3v3_sys>;
+        vcc3-supply = <&vcc3v3_sys>;
+        vcc4-supply = <&vcc3v3_sys>;
+        vcc5-supply = <&vcc3v3_sys>;
+        vcc6-supply = <&vcc3v3_sys>;
+        vcc7-supply = <&vcc3v3_sys>;
+        vcc8-supply = <&vcc3v3_sys>;
+        vcc9-supply = <&vcc3v3_sys>;
+    };
+};
+#include "rk3566-t40-mainline-regulators.dtsi"
+
+/* Preserve the userspace GSV/RTC bus numbering. Bridge drivers follow later. */
+&i2c1 { status = "okay"; };
+&i2c2 {
+    /* T40 routes GSV SCL/SDA to GPIO4 PB5/PB4. Mainline defaults to
+     * GPIO0 PB5/PB6 (m0), where this board has no GSV connection.
+     */
+    pinctrl-0 = <&i2c2m1_xfer>;
+    clock-frequency = <100000>;
+    status = "okay";
+};
+&i2c3 {
+    clock-frequency = <100000>;
+    status = "okay";
+    lt8631@5a {
+        compatible = "lt8631";
+        reg = <0x5a>;
+        reset-gpios = <&gpio3 RK_PD1 GPIO_ACTIVE_LOW>;
+        event-gpios = <&gpio0 RK_PC7 GPIO_ACTIVE_HIGH>;
+    };
+};
+
+&spi3 {
+    pinctrl-names = "default";
+    pinctrl-0 = <&spi3m1_cs0 &spi3m1_pins>;
+    status = "okay";
+    fpga@0 {
+        compatible = "nova,nova_spi_bus3_cs0";
+        reg = <0>;
+        spi-max-frequency = <32000000>;
+    };
+};
+
+&i2s1_8ch {
+    rockchip,trcm-sync-tx-only;
+    pinctrl-names = "default";
+    pinctrl-0 = <&i2s1m0_sclktx &i2s1m0_lrcktx &i2s1m0_sdi0 &i2s1m0_sdo0>;
+    status = "okay";
+};
+&saradc { vref-supply = <&vcca_1v8>; status = "okay"; };
+
+/ {
+    /* Front buttons on saradc channel 0, values verbatim from the stock DT
+     * (rk3566-t40-ddr4-v10.dtsi &adc_keys): nova_reset reads ~0 V when pressed,
+     * nova_switch ~980 mV, released = 1.8 V. The kernel's adc-keys driver
+     * (CONFIG_KEYBOARD_ADC=y in the 7.2.4 config) turns them into evdev keys;
+     * nova-reset-button consumes 0x121 (models/t40/README.md). */
+    adc-keys {
+        compatible = "adc-keys";
+        io-channels = <&saradc 0>;
+        io-channel-names = "buttons";
+        keyup-threshold-microvolt = <1800000>;
+        poll-interval = <50>;
+        button-nova-reset {
+            label = "nova_reset";
+            linux,code = <0x121>;
+            press-threshold-microvolt = <1750>;
+        };
+        button-nova-switch {
+            label = "nova_switch";
+            linux,code = <0x122>;
+            press-threshold-microvolt = <980000>;
+        };
+    };
+};
+
+/ {
+    /*
+     * CRASH BUFFER (ramoops/pstore). Until this node existed here, the DTB this repository
+     * builds had NO crash buffer at all: `grep -i ramoops` over tools/ matched only
+     * tools/build/prepare-t40-ramoops.py, which has to be run BY HAND. The DTB of the image
+     * flashed on 2026-09-09 (device-artifacts/T40/nova-os/hardware-bringup-20260908/
+     * office-image-10-btrfs/dtb/accepted.dtb) is byte for byte that tool's --stock-ramoops
+     * output, sha256 5994daff140cc7556e191b6ee28c107f8833270bf3eb8c8df7f1ea826467cf47, so the
+     * buffer the units in the field run was not reproducible from this tree.
+     *
+     * The geometry is the vendor's own, byte for byte: the stock T40 DT reserves
+     * 0x110000 + 0xf0000 with these four sizes (tools/build/prepare-t40-ramoops.py:120-123,
+     * STOCK_NODE/STOCK_PROPERTIES, pinned against stock DTB sha256 8482d4f6...). It is not
+     * taken from Linux RAM:
+     * every measured T40 bank starts at 0x200000, and the tool refuses the reservation if it
+     * does not (prepare-t40-ramoops.py:143-155), so 0x110000..0x1fffff is the gap BELOW the
+     * kernel's memory, and it clears upstream's scmi shmem@10f000 + 0x100.
+     *
+     * ecc-size is the one property the vendor node does NOT have, on either track. Without it
+     * ramoops runs no Reed-Solomon over the zones (persistent_ram_init_ecc(),
+     * fs/pstore/ram_core.c:188, which reports "ECC: %d Corrected bytes, %d unrecoverable
+     * blocks" -- docs/BRIGHTSIGN_BSP_LESSONS.md:106-107), and the single-bit rot that
+     * tools/kernel/compare-kernels.py:26 repairs by hand in recovered logs is exactly what an
+     * unprotected buffer looks like. It costs no extra memory: the ECC bytes come out of each
+     * zone's own payload, so the reservation and the zone layout are unchanged -- console
+     * 0x80000 + pmsg 0x40000 (0x50000 rounds down to a power of two in ramoops_probe) +
+     * ftrace 0 + one 0x20000 dmesg record = 0xe0000 of the 0xf0000 reserved
+     * (prepare-t40-ramoops.py:165-167). Only the usable payload inside each zone shrinks.
+     *
+     * CONFIG_PSTORE_RAM/_CONSOLE/_PMSG are already built in
+     * (kernel/configs/t40-mainline_defconfig:513-516), so the node was the only thing missing.
+     * /reserved-memory itself comes from rk3566.dtsi (#address-cells and #size-cells <2>,
+     * ranges) and is in every built T40 mainline DTB -- e.g. hardware-bringup-20260908/
+     * watchdog-boot09-audit.dtb -- so this adds only the node. Keep it in step with
+     * models/tu15/dts/rk3566-tu15-mainline.dts and with the BSP track's ecc-size override in
+     * dts/rk3566-t40-ddr4-v10.dtsi; tests/test-dt-ramoops-ecc.py holds all three together.
+     */
+    reserved-memory {
+        ramoops@110000 {
+            compatible = "ramoops";
+            reg = <0x0 0x00110000 0x0 0x000f0000>;
+            record-size = <0x20000>;
+            console-size = <0x80000>;
+            ftrace-size = <0>;
+            pmsg-size = <0x50000>;
+            ecc-size = <16>;
+        };
+    };
+};
+
+&gpio3 {
+    /* Stock gsv1011@58 reset-gpio: GPIO3 PD0, active low. The userspace
+     * GSV service owns I2C initialization; keep the chip out of reset.
+     */
+    gsv-reset-release {
+        gpio-hog;
+        gpios = <RK_PD0 GPIO_ACTIVE_HIGH>;
+        output-high;
+        line-name = "gsv-reset-release";
+    };
+};
+
+&pmu_io_domains {
+    pmuio1-supply = <&vcc3v3_pmu>;
+    pmuio2-supply = <&vcc3v3_pmu>;
+    vccio1-supply = <&vccio_acodec>;
+    vccio3-supply = <&vcc_3v3>;
+    vccio4-supply = <&vcc_3v3>;
+    vccio5-supply = <&vcc_3v3>;
+    vccio6-supply = <&vcc_3v3>;
+    vccio7-supply = <&vcc_3v3>;
+    status = "okay";
+};
+&sdhci {
+    bus-width = <8>;
+    max-frequency = <200000000>;
+    non-removable;
+    status = "okay";
+};
+&sdmmc1 {
+    bus-width = <4>;
+    cap-sd-highspeed;
+    cap-sdio-irq;
+    keep-power-in-suspend;
+    non-removable;
+    disable-wp;
+    max-frequency = <150000000>;
+    mmc-pwrseq = <&sdio_pwrseq>;
+    pinctrl-names = "default";
+    pinctrl-0 = <&sdmmc1_bus4 &sdmmc1_cmd &sdmmc1_clk>;
+    status = "okay";
+    #address-cells = <1>;
+    #size-cells = <0>;
+    wifi@1 {
+        compatible = "brcm,bcm43430-fmac";
+        reg = <1>;
+        interrupt-parent = <&gpio2>;
+        interrupts = <RK_PB7 IRQ_TYPE_LEVEL_HIGH>;
+        interrupt-names = "host-wake";
+        pinctrl-names = "default";
+        pinctrl-0 = <&wifi_host_wake>;
+    };
+};
+
+&gmac1 {
+    clock_in_out = "input";
+    phy-mode = "rgmii";
+    assigned-clocks = <&cru SCLK_GMAC1_RX_TX>, <&cru SCLK_GMAC1_RGMII_SPEED>, <&cru SCLK_GMAC1>;
+    /* External clkin selection fails DMA reset on this T40. The working
+     * mainline first boot retained clk_mac1_2top; select that route explicitly.
+     */
+    assigned-clock-parents = <&cru SCLK_GMAC1_RGMII_SPEED>, <&cru SCLK_GMAC1>, <&cru CLK_MAC1_2TOP>;
+    pinctrl-names = "default";
+    pinctrl-0 = <&gmac1m0_miim &gmac1m0_tx_bus2 &gmac1m0_rx_bus2
+                 &gmac1m0_rgmii_clk &gmac1m0_rgmii_bus>;
+    snps,reset-gpio = <&gpio3 RK_PC3 GPIO_ACTIVE_HIGH>;
+    snps,reset-active-low;
+    snps,reset-delays-us = <0 20000 100000>;
+    tx_delay = <0x4f>;
+    rx_delay = <0>;
+    phy-handle = <&rgmii_phy1>;
+    status = "okay";
+};
+&mdio1 { rgmii_phy1: ethernet-phy@0 { compatible = "ethernet-phy-ieee802.3-c22"; reg = <0>; }; };
+
+/* Stock T40 product.ini: HDMI control, RS-485, LoRa, RS-232. The captured
+ * stock DT uses TX/RX only (including uart1); do not borrow Bluetooth CTS/RTS
+ * or assume an RS-485 direction GPIO. Electrical/peer acceptance is separate.
+ */
+&uart0 { pinctrl-0 = <&uart0_xfer>; status = "okay"; };
+&uart1 { pinctrl-0 = <&uart1m1_xfer>; status = "okay"; };
+&uart6 { pinctrl-0 = <&uart6m1_xfer>; status = "okay"; };
+/* RS-232 is reserved and currently unused; retain wiring without enabling it. */
+&uart7 { pinctrl-0 = <&uart7m2_xfer>; status = "disabled"; };
+&uart2 { status = "okay"; };
+&tsadc {
+    rockchip,hw-tshut-mode = <0>;
+    rockchip,hw-tshut-polarity = <0>;
+    rockchip,hw-tshut-temp = <120000>;
+    status = "okay";
+};
+&combphy1 { status = "okay"; };
+&usb_host0_xhci {
+    dr_mode = "peripheral";
+    maximum-speed = "high-speed";
+    phys = <&usb2phy0_otg>;
+    phy-names = "usb2-phy";
+    status = "okay";
+};
+&usb_host1_xhci { status = "okay"; };
+&usb_host0_ehci { status = "okay"; };
+&usb_host0_ohci { status = "okay"; };
+&usb_host1_ehci { status = "okay"; };
+&usb_host1_ohci { status = "okay"; };
+&usb2phy0 { status = "okay"; };
+&usb2phy1 { status = "okay"; };
+/* Recovery connector is a device: never source its VBUS onto the PC. */
+&usb2phy0_otg { status = "okay"; };
+&usb2phy0_host { phy-supply = <&vcc5v0_host>; status = "okay"; };
+&usb2phy1_host { phy-supply = <&vcc5v0_host>; status = "okay"; };
+&usb2phy1_otg { phy-supply = <&vcc5v0_host>; status = "okay"; };
+
+&gpu { mali-supply = <&vdd_gpu>; status = "okay"; };
+&hdmi { avdd-0v9-supply = <&vdda_0v9>; avdd-1v8-supply = <&vcca_1v8>; status = "okay"; };
+&hdmi_in { hdmi_in_vp0: endpoint { remote-endpoint = <&vp0_out_hdmi>; }; };
+&hdmi_out { hdmi_out_con: endpoint { remote-endpoint = <&hdmi_con_in>; }; };
+&vop { status = "okay"; };
+&vop_mmu { status = "okay"; };
+&vp0 {
+    vp0_out_hdmi: endpoint@ROCKCHIP_VOP2_EP_HDMI0 {
+        reg = <ROCKCHIP_VOP2_EP_HDMI0>;
+        remote-endpoint = <&hdmi_in_vp0>;
+    };
+};
+&pinctrl {
+    pmic { pmic_int_l: pmic-int-l { rockchip,pins = <0 RK_PA3 RK_FUNC_GPIO &pcfg_pull_up>; }; };
+    usb { vcc5v0_host_en: vcc5v0-host-en { rockchip,pins = <0 RK_PA6 RK_FUNC_GPIO &pcfg_pull_none>; }; };
+    wifi {
+        wifi_enable_h: wifi-enable-h { rockchip,pins = <2 RK_PB4 RK_FUNC_GPIO &pcfg_pull_none>; };
+        wifi_host_wake: wifi-host-wake { rockchip,pins = <2 RK_PB7 RK_FUNC_GPIO &pcfg_pull_down>; };
+    };
+};
+
+#ifdef NOVA_T40_MPP_RESOURCE_AUDIT
+#include "rk3566-t40-mpp-resources.dtsi"
+#endif
+
+#ifdef NOVA_T40_MPP_DECODE
+/* Explicit test profile. The decoder module is loaded separately after boot. */
+&nova_mpp_srv { status = "okay"; };
+&nova_rkvdec { status = "okay"; };
+&nova_rkvdec_mmu { status = "okay"; };
+&nova_mpp_sram { status = "okay"; };
+&vpu { status = "okay"; };
+&vdpu_mmu { status = "okay"; };
+&nova_jpegd { status = "okay"; };
+&nova_jpegd_mmu { status = "okay"; };
+#endif
+
+#ifdef NOVA_T40_MPP_ENCODE
+/* The encode half of the same service: RKVENC (client 16) and VEPU2 (client 18), the two
+ * librockchip_mpp reports as "client N driver is not ready!" when their nodes are absent.
+ * Independent of the decode profile -- both may be defined, the service node is shared.
+ */
+&nova_mpp_srv { status = "okay"; };
+&nova_rkvenc { status = "okay"; };
+&nova_rkvenc_mmu { status = "okay"; };
+&vepu { status = "okay"; };
+&vepu_mmu { status = "okay"; };
+#endif
+
+/*
+ * REBOOT MODE: what makes `reboot loader` put the unit into Rockchip download mode from a
+ * running system, so a unit can be re-flashed WITHOUT anyone at the bench holding the front
+ * RESET button.
+ *
+ * The mechanism is the PMU GRF's OS register: the kernel's syscon-reboot-mode driver
+ * (CONFIG_SYSCON_REBOOT_MODE=y, already built on both tracks) writes the magic for the named
+ * mode into pmugrf+0x200 on reboot, and the stock MiniLoaderAll / our U-Boot read it on the
+ * next boot and enter Rockusb instead of continuing. The magics are the vendor's own, taken
+ * verbatim from the Rockchip BSP device tree (rk3568.dtsi's reboot-mode node, read out of the
+ * built BSP DTB on 2026-09-12: offset 0x200, mode-loader 0x5242c301, mode-normal 0x5242c300,
+ * mode-recovery 0x5242c303, mode-panic 0x5242c307, mode-watchdog 0x5242c308,
+ * mode-fastboot 0x5242c309, mode-charge 0x5242c30b, mode-ums 0x5242c30c).
+ *
+ * Upstream rk356x.dtsi does NOT carry this node, which is why the mainline image could not do
+ * it: `reboot loader` on a 7.2.x unit failed with "Failed to write reboot parameter file" and
+ * every flash needed physical maskrom entry (measured on 2YHA23621N3A10043488, 2026-09-12).
+ * The BSP track already had the node from the vendor dtsi, so it gains nothing here.
+ *
+ * mode-panic/mode-watchdog also mean an unattended unit that panics or is bitten by the
+ * watchdog comes back in a state the loader recognises rather than looping invisibly.
+ */
+&pmugrf {
+	reboot-mode {
+		compatible = "syscon-reboot-mode";
+		offset = <0x200>;
+		mode-normal = <0x5242c300>;
+		mode-loader = <0x5242c301>;
+		mode-bootloader = <0x5242c301>;
+		mode-recovery = <0x5242c303>;
+		mode-panic = <0x5242c307>;
+		mode-watchdog = <0x5242c308>;
+		mode-fastboot = <0x5242c309>;
+		mode-charge = <0x5242c30b>;
+		mode-ums = <0x5242c30c>;
+	};
+};

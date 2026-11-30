@@ -1,0 +1,1741 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * NovaStar T40 (RK3566 DDR4 V10) hardware delta over the Rockchip EVB1 DDR4 V10.
+ *
+ * 1:1 port of the vendor 4.19 `rk3566-t40-ddr4-v10.dts` onto the 6.1 BSP, written
+ * as &label overrides on `rk3566-evb1-ddr4-v10.dtsi` (the EVB1 base the vendor
+ * itself derived T40 from). EVERY node/property here traces to a hunk in
+ * `reference/t40_vs_evb1_419.diff` (the authoritative `dtc -s` normalized
+ * T40-vs-EVB1 delta of the two 4.19-built dtbs); the diff's phandle-renumbering
+ * churn is NOT semantic and is intentionally not reproduced — DT phandles are
+ * assigned by dtc from the &label graph.
+ *
+ * Citations below are `diff:NN` line numbers in t40_vs_evb1_419.diff.
+ */
+
+/* NOVA_T40_BOOTARGS, generated per build by tools/kernel/t40_bootargs.py --track bsp:
+ * see /chosen below. tools/build/build.sh writes it next to the copied DTS before
+ * `make dtbs`, the same arrangement the mainline DTS uses
+ * (models/t40/dts/rk3566-t40-mainline.dts:14), so a plain `cpp` of this file without a
+ * builder fails here, loudly, instead of producing the wrong root.
+ */
+#include "rk3566-t40-bootargs.h"
+
+/ {
+	/* diff:6,8 — board id */
+	model = "Rockchip RK3566 T40 DDR4 V10 Board";
+	compatible = "rockchip,rk3566-t40-ddr4-v10", "rockchip,rk3566";
+
+	/*
+	 * Pin a REAL root= into /chosen. This dtsi is #included LAST (after
+	 * rk3568-linux.dtsi), so this /chosen overrides the base's bogus
+	 * placeholder `root=PARTUUID=614e0000-0000-...` — the one FIRST_BOOT.md
+	 * wrongly claimed didn't exist. Belt-and-suspenders vs the boot.img header
+	 * cmdline (make-boot-img.sh T40 case): if our AVB-stripped U-Boot rewrites
+	 * /chosen/bootargs from the header this is ignored (fine); if it DOESN'T,
+	 * the kernel falls back to this instead of the placeholder → root mounts
+	 * instead of a silent panic=10 reboot loop that reads as a bricked board.
+	 * The line itself is NOT written here any more. `rootfstype=` and `root=` are
+	 * properties of the IMAGE being flashed, not of this board: hardcoding
+	 * `rootfstype=ext4 root=PARTLABEL=userdata` here made every BSP DTB disagree
+	 * with the btrfs/PARTUUID rootfs NovaOS actually ships, which is a root-mount
+	 * panic on the real image and exactly the bug the mainline DTS was fixed for on
+	 * 2026-09-11. Both tracks now render the whole command line from ONE renderer,
+	 * tools/kernel/t40_bootargs.py (--track bsp here: console=ttyFIQ0,
+	 * storagemedia=emmc, coherent_pool=1m; the token-by-token reasoning and the
+	 * kernel source for each difference are in that file).
+	 * (nova-os t40 audit 2026-07-06, boot-chain finding #1)
+	 */
+	chosen {
+		bootargs = NOVA_T40_BOOTARGS;
+	};
+
+	/*
+	 * CONSOLE: the plain 8250 (ttyS2), NOT the BSP's FIQ debugger (ttyFIQ0).
+	 *
+	 * rk3568-linux.dtsi:19-30 defines an unlabelled /fiq-debugger with
+	 * rockchip,serial-id = <2>, which CLAIMS uart2 and leaves rk356x.dtsi:3015's
+	 * serial@fe660000 disabled -- so on the BSP the kernel's only console is ttyFIQ0, and with
+	 * CONFIG_FIQ_DEBUGGER_TRUST_ZONE it reaches the console through an SMC into the SECURE
+	 * WORLD. The secure world on this unit is the OP-TEE inside OUR uboot.img FIT, built for
+	 * the mainline image, which never uses the FIQ debugger.
+	 *
+	 * The mainline T40 DT -- the only configuration ever observed to boot this silicon -- does
+	 * the opposite: serial@fe660000 status="okay" (ttyS2) and no fiq-debugger node at all
+	 * (verified 2026-09-12 by decompiling both DTBs out of their boot containers). The first
+	 * BSP flash on 2YHA23621N3A10043488 reached no userspace: no USB gadget enumerated, no
+	 * Ethernet, nothing on the LAN. Since the console is the earliest thing a kernel brings up,
+	 * and it is also the ONE boot-path difference that depends on a secure world we replaced,
+	 * the BSP fixture uses the proven path instead. It is also better A/B discipline: a kernel
+	 * comparison should not also swap the console.
+	 *
+	 * The node is unlabelled upstream, so it is overridden by PATH here.
+	 */
+	fiq-debugger {
+		status = "disabled";
+	};
+};
+
+&uart2 {
+	/* ttyS2 at 1500000: what tools/kernel/t40_bootargs.py --track bsp names in console=, and
+	 * what the working mainline image uses on the same pins (uart2m0_xfer). */
+	status = "okay";
+};
+
+/*
+ * ===========================================================================
+ * EVB-only peripherals the T40 REMOVES (diff: deletions). Disable them so the
+ * base EVB1 dtsi's enables don't pull in hardware the T40 doesn't have.
+ * ===========================================================================
+ */
+
+/*
+ * diff:19-20,2227-2336,2861-2892 — EVB MIPI cameras (ov5695/ov02k10) + CSI dphys
+ * gone on T40; diff:55 gt1x touch removed; diff:2321-2336 mxc6655xa accel removed.
+ * The vendor T40 dtb has ZERO refs to ov5695/ov02k10/gt1x/hynitron and no
+ * mxc6655xa@15 sensor node (verified against ~/t40-linux/dtsdiff/t40.dts).
+ * These all come in `status="okay"` from the EVB base includes (ov5695/ov02k10
+ * sit on &i2c2 / i2c@fe5b0000 — diff:83-86 — which T40 ENABLES for the GSV1011
+ * HDMI front-end, not the RTC), so they are NOT implicitly off —
+ * left as-is their drivers probe absent hardware on every boot. Disable each so
+ * the runtime state matches the vendor (driver never probes). status="disabled"
+ * is runtime-equivalent to the vendor's full removal.
+ */
+&ov5695    { status = "disabled"; };
+&ov02k10   { status = "disabled"; };
+&gt1x      { status = "disabled"; };
+&hynitron  { status = "disabled"; };
+&mxc6655xa { status = "disabled"; };
+
+/*
+ * ===========================================================================
+ * CPU regulator: EVB tcs452x@1c  ->  T40 silergy,syr827@41  (diff:151-153,2168-2181,2196-2210)
+ * ===========================================================================
+ */
+&i2c0 {
+	status = "okay";
+
+	/* delete the EVB CPU regulator (label vdd_cpu, node tcs4525@1c); keep rk809 PMIC */
+	/delete-node/ tcs4525@1c;
+
+	vdd_cpu: syr827@41 {
+		compatible = "silergy,syr827";
+		reg = <0x41>;
+		vin-supply = <&vcc5v0_sys>;
+		regulator-compatible = "fan53555-reg";
+		regulator-name = "vdd_cpu";
+		regulator-min-microvolt = <712500>;
+		regulator-max-microvolt = <1390000>;
+		regulator-init-microvolt = <900000>;    /* reference:958 0xdbba0 — stock init voltage (was missing) */
+		regulator-ramp-delay = <2300>;
+		regulator-boot-on;
+		regulator-always-on;
+		fcs,suspend-voltage-selector = <1>;
+		regulator-state-mem {
+			regulator-off-in-suspend;
+		};
+	};
+};
+
+/*
+ * ===========================================================================
+ * I2C1 (i2c@fe5a0000): + IT7C4337 RTC. The vendor flattened DTS puts the RTC
+ * under i2c@fe5a0000 (= alias i2c1, reference rk3566-t40-ddr4-v10.dts:89), as a
+ * child of the i2c@fe5a0000 controller (reference:3180 controller, :3193-3196
+ * it7c4337@68). It is NOT on i2c2 — that node carries the GSV1011 below. The
+ * vendor i2c@fe5a0000 has no clock-frequency property (reference:3180-3197), so
+ * none is set here (bus uses the controller default).
+ * ===========================================================================
+ */
+&i2c1 {
+	status = "okay";
+
+	it7c4337: it7c4337@68 {
+		compatible = "rtc-it7c4337";       /* reference:3194 */
+		reg = <0x68>;                      /* reference:3195 */
+	};
+};
+
+/*
+ * ===========================================================================
+ * I2C2 (i2c@fe5b0000): GSV1011 HDMI front-end. The vendor flattened DTS puts
+ * gsv1011@58 under i2c@fe5b0000 (= alias i2c2, reference:90), as a child of the
+ * i2c@fe5b0000 controller (reference:3199 controller, :3213-3217 gsv1011@58).
+ * This is the bus stock nova-gsv opens as /dev/i2c-2 (GSV_I2C_BUS=2,
+ * crates/taurus/nova-gsv/src/gsv_video.rs:91) — placing the GSV here is what
+ * lets nova-gsv reach the chip instead of the RTC (root-cause of the dark wall).
+ * The vendor i2c@fe5b0000 carries clock-frequency = <0x186a0> (reference:3210),
+ * so it stays on this bus (100 kHz).
+ * ===========================================================================
+ */
+&i2c2 {
+	status = "okay";
+	clock-frequency = <100000>;     /* reference:3210 0x186a0 */
+
+	gsv1011: gsv1011@58 {
+		compatible = "gsv1011";            /* reference:3214 */
+		reg = <0x58>;                      /* reference:3215 */
+		/* reference:3216 reset-gpio = <0x78 0x18 0x01> -> gpio3 PD0 active-low */
+		reset-gpio = <&gpio3 RK_PD0 GPIO_ACTIVE_LOW>;
+	};
+};
+
+/*
+ * ===========================================================================
+ * I2C3 (i2c@fe5c0000): the LT8631 HDMI-input selector, at 7-bit 0x5a
+ * (= alias i2c3, reference:91; controller reference:3220, clock-frequency
+ * <0x186a0> reference:3231).
+ *
+ * ONE bridge, written TWICE by the vendor. The stock tree carries two children:
+ * `lt8631@b4 { compatible = "lt8631"; reg = <0xb4>; }` (reference:3234-3237) and
+ * `lt8631@5a` with the reset/powdn/event GPIOs (reference:3239-3245). 0xb4 >> 1 =
+ * 0x5a: the first node is the SAME chip at its 8-bit (write) address, the form
+ * Lontium's datasheet quotes, not a second device -- two devices cannot share one
+ * address on one bus, and the node carries none of the per-chip GPIOs.
+ *
+ * The @b4 node has never produced a device on ANY kernel: i2c_check_addr_validity
+ * rejects addr > 0x7f (i2c-core-base.c:748-757) and of_i2c_register_device reports
+ * "Invalid 7-bit I2C address 0xb4" (i2c-core-base.c:986-988), which is exactly what
+ * the 6.12.69 fleet boot prints (device-artifacts/T40/2YHA23621N3A10043499/nova-os/
+ * uart-612-fixes-20260913/uart-6.12.69-libmali-47627443-net-parity.log:589-591). It
+ * could not bind even with a legal address: nova_lt_probe requires the "reset" and
+ * "event" gpiods and returns their error when absent (kernel/modules/t40/lt8631.c:
+ * 140-145), and it creates the singleton classes "switch"/"hdmi_switch"
+ * (lt8631.c:155, :164) that a second instance would collide on.
+ *
+ * ONE chip is populated, at 0x5a. A full i2c ftrace of a STOCK cold start shows
+ * i2c-3 traffic to exactly one address, 0x5a, and to no other
+ * (device-artifacts/T40/MYHA11918N1110015131/gsv-startup/stock-startup-i2c.txt:
+ * 47 transfers, all `a=05a`; the same on
+ * device-artifacts/T40/2YHA23307N3A10004391/i2c_switch_capture/stock_coldstart.trace).
+ * So the @b4 node is dead weight that only produces three error lines per boot; it
+ * is dropped. Do NOT "fix" it to 0x5a -- that would duplicate the real node.
+ * ===========================================================================
+ */
+&i2c3 {
+	status = "okay";
+	clock-frequency = <100000>;     /* reference:3231 0x186a0 */
+
+	lt8631_5a: lt8631@5a {
+		compatible = "lt8631";
+		reg = <0x5a>;
+		/*
+		 * diff:2249 event-gpio = <0x34 0x17 0x03> -> gpio0 PC7, flag cell 0x03.
+		 * The 3rd-cell flag is the vendor 4.19 raw value; the 6.1 GPIO_PULL_*
+		 * macros encode different bits (PULL_UP=0x10), so reproduce 0x03 verbatim
+		 * to stay byte-faithful to the shipped vendor dtb.
+		 */
+		event-gpio = <&gpio0 RK_PC7 0x03>;
+		powdn-gpio = <&gpio3 RK_PD2 GPIO_ACTIVE_LOW>;                     /* 0x78 0x1a 0x01 */
+		reset-gpio = <&gpio3 RK_PD1 GPIO_ACTIVE_LOW>;                     /* 0x78 0x19 0x01 */
+	};
+};
+
+/*
+ * ===========================================================================
+ * I2C4 (i2c@fe5d0000): GC2145 DVP camera, BOTH the controller AND the camera
+ * `status = "disabled"` on the stock T40 (reference:3266 controller status
+ * "disabled", reference:3262 gc2145@3c status "disabled"; diff hunk 2269-2293
+ * adds gc2145 with no controller status change, so i2c4 keeps the EVB "disabled").
+ * The GC2145 sits on this bus (alias gc2145 = "/i2c@fe5d0000/gc2145@3c",
+ * reference:5481) but never probes — the T40 uses the parallel DVP path only.
+ *
+ * NOTE: the vendor `status = "ok"` typo is NOT on this bus — it is on i2c5
+ * (i2c@fe5e0000, reference:3297), handled below. Our earlier port mis-attributed
+ * the "ok" typo to i2c4 AND wrongly ENABLED i2c4; corrected here to the stock
+ * "disabled".
+ * ===========================================================================
+ */
+&i2c4 {
+	status = "disabled";            /* reference:3266 — stock i2c@fe5d0000 controller is "disabled" */
+
+	gc2145: gc2145@3c {
+		compatible = "galaxycore,gc2145";
+		reg = <0x3c>;
+		clock-names = "xvclk";
+		clocks = <&cru CLK_CIF_OUT>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cif_clk &cif_dvp_clk &cif_dvp_bus16>;
+		power-domains = <&power RK3568_PD_VI>;
+		pwdn-gpios = <&gpio4 RK_PA6 GPIO_ACTIVE_HIGH>;   /* 0xd1 0x06 0x00 */
+		rockchip,camera-module-index = <0>;
+		rockchip,camera-module-facing = "back";
+		rockchip,camera-module-name = "CameraKing";
+		rockchip,camera-module-lens-name = "Largan";
+		status = "disabled";
+
+		port {
+			gc2145_out: endpoint {
+				remote-endpoint = <&dvp_in_bcam>;
+			};
+		};
+	};
+};
+
+/*
+ * ===========================================================================
+ * I2C5 (i2c@fe5e0000): carries the vendor `status = "ok"` typo (reference:3297).
+ * The EVB mounted the mxc6655xa@15 accelerometer here (diff:73 alias
+ * "/i2c@fe5e0000/mxc6655xa@15", diff hunk 2321-2336 `status="okay"` + accel node);
+ * the T40 REMOVES the accel and rewrites the controller status to the misspelled
+ * `"ok"` (diff:1595 `> status = "ok"`, replacing the EVB `< status = "okay"`).
+ * dtc treats "ok" as enabled, so this is an empty enabled bus. Preserve the typo
+ * byte-for-byte — do NOT "correct" it to "okay". The mxc6655xa child is disabled
+ * separately above (&mxc6655xa) to drop the EVB accelerometer.
+ * ===========================================================================
+ */
+&i2c5 {
+	/*
+	 * DISABLED, and the one place this file leaves the stock word: GPIO4-C7/GPIO4-D0 are
+	 * the HDMI TRANSMITTER's DDC pair on this board, not an i2c5 bus.
+	 *
+	 * Both claimants are in the stock tree, on the same two pads at different muxes:
+	 *   - hdmi@fe0a0000 "okay", pinctrl-0 = hdmitx-scl <4 C7 mux1> + hdmitx-sda <4 D0 mux1>
+	 *     + hdmitxm0-cec (reference:2424-2425 -> :4128-4136; 6.12 base rk356x.dtsi:2078-2079,
+	 *     groups rk3568-pinctrl.dtsi:798-810, whose SoC function names are literally
+	 *     `hdmitx_scl` / `hdmitx_sda`);
+	 *   - i2c@fe5e0000 "ok", pinctrl-0 = i2c5m1-xfer <4 C7 mux2>,<4 D0 mux2>
+	 *     (reference:3294-3297 -> :4181-4184; 6.12 group rk3568-pinctrl.dtsi:906-911).
+	 * pinmux refuses the second mux owner (pinmux.c:132-139, dev_err + -EINVAL), so one of
+	 * them loses by probe order and the other is what the board actually runs.
+	 *
+	 * HDMI is the one that is real and the one that wins. It has a device behind it -- the
+	 * HDMI output that feeds the LED sender chain (models/t40/README.md:378-421) -- and the
+	 * 6.12.69 fleet boot shows it taking the pin and binding:
+	 * "pin gpio4-23 already requested by fe0a0000.hdmi; cannot claim for fe5e0000.i2c" then
+	 * "bound fe0a0000.hdmi" (device-artifacts/T40/2YHA23621N3A10043499/nova-os/
+	 * uart-612-fixes-20260913/uart-6.12.69-libmali-47627443-net-parity.log:592-594, :758).
+	 * i2c@fe5e0000 has NO child at all in the stock tree (reference:3287-3300 is the whole
+	 * node) and none here -- the EVB's only child, mxc6655xa@15, is disabled above -- so the
+	 * bus has never had a device to reach, on stock or here. It does not probe today either
+	 * (rk3x-i2c fails pinctrl_bind_pins, log:595), so disabling it removes three error lines
+	 * and changes nothing else; /dev/i2c-N numbering is by DT alias (i2c_add_adapter ->
+	 * of_alias_get_id "i2c"), so i2c-0..i2c-4 keep their numbers.
+	 *
+	 * The vendor's own word here is the misspelled `status = "ok"` (reference:3297), kept in
+	 * this comment because it is the thing being overridden. An earlier pass moved the pins
+	 * from the EVB default i2c5m0-xfer (GPIO3-B3/B4, rk3568-pinctrl.dtsi:897-903) to stock's
+	 * m1 group, which only moved the clash from gmac1m0_rx_bus2 to the HDMI DDC; the group is
+	 * still named so the stock routing stays recorded.
+	 */
+	pinctrl-0 = <&i2c5m1_xfer>;     /* reference:3294 -> :4183-4184 — stock's routing, recorded */
+	status = "disabled";
+};
+
+/*
+ * ===========================================================================
+ * MIPI DSI0 (dsi@fe060000): the EVB shipped this `status = "okay"` with an
+ * embedded simple-panel-dsi (reference EVB side). The T40 has no MIPI panel and
+ * DISABLES the DSI host via the vendor `status = "diabled"` typo (reference:2208,
+ * node dsi@fe060000; diff:1310 `< status = "okay"` -> `> status = "diabled"`; the
+ * panel@0 child + both port@0 endpoints also go "disabled", reference:2247/2225/2231).
+ * dtc / of_device_is_available() only accept "okay"/"ok" as enabled, so the
+ * misspelled "diabled" is runtime-equivalent to disabled — exactly the shipped
+ * behavior. Preserve the typo verbatim; disabling the DSI host is sufficient to
+ * keep the (would-be inherited) EVB panel from probing.
+ * ===========================================================================
+ */
+&dsi0 {
+	status = "diabled";             /* reference:2208 — vendor typo, preserved verbatim */
+};
+
+/*
+ * ===========================================================================
+ * THE CAMERA AND NPU BLOCKS THE STOCK KERNEL NEVER BINDS. Stock's DT leaves these nodes
+ * "okay", but its KERNEL builds no driver for any of them, so on stock they never probe:
+ *
+ *   node (stock status)                          stock kernel symbol (reference/stock.config)
+ *   npu@fde40000          "okay" reference:1431  # CONFIG_ROCKCHIP_RKNPU is not set      :5098
+ *   rkcif@fdfe0000        "okay" reference:1901  # CONFIG_VIDEO_ROCKCHIP_CIF is not set  :2882
+ *   rkisp@fdff0000        "okay" reference:1971  # CONFIG_VIDEO_ROCKCHIP_ISP is not set  :2884
+ *   csi2-dphy-hw@fe870000 "okay" reference:3809  # CONFIG_PHY_ROCKCHIP_CSI2_DPHY is not set :5022
+ *
+ * and the stock boot log has not one line from any of them (device-artifacts/T40/
+ * 2YHA23621N3A10043515/live_audit_V040707CN1501_20260403/dmesg.txt: no RKNPU, rkcif, rkisp or
+ * csi2-dphy line). The 6.12 rockchip_linux_defconfig builds all four in (CONFIG_ROCKCHIP_RKNPU,
+ * CONFIG_VIDEO_ROCKCHIP_CIF, CONFIG_VIDEO_ROCKCHIP_ISP, all =y in the 1.4.5 /proc/config.gz), so
+ * here they DID probe, half-way, on every boot of NovaOS 1.4.5 (T40 MYHA12225N1030016380,
+ * 2026-09-23):
+ *
+ *   - "RKNPU fde40000.npu: error -EBUSY: can't request region for resource [mem 0xfde40000-
+ *     0xfde4ffff]" and "error -ENXIO: IRQ npu_irq not found". The npu window (0x10000 at
+ *     0xfde40000, rk356x.dtsi:1154) CONTAINS its own IOMMU at 0xfde4b000 (rk356x.dtsi:1297),
+ *     which the IOMMU driver has already claimed (rockchip-iommu.c:1649
+ *     devm_ioremap_resource); rknpu_drv.c:1401 then fails the same request and falls back to
+ *     a plain devm_ioremap at :1403. The node carries no interrupt-names, so the
+ *     platform_get_irq_byname("npu_irq") at rknpu_drv.c:1157 fails and :1159 falls back to
+ *     index 0. It then registered a second DRM device, /dev/dri/card1 + renderD129
+ *     (by-path platform-fde40000.npu-*), beside the display's card0.
+ *   - "rkcifhw fdfe0000.rkcif: error -EBUSY: can't request region for resource [mem
+ *     0xfdfe0000-0xfdfe7fff]": the same shape -- rkcif_mmu sits at 0xfdfe0800, inside the
+ *     0x8000 CIF window (rk356x.dtsi:1669 vs :1694), and hw.c:1958 falls back to
+ *     devm_ioremap at :1963. Then "No reserved memory region assign to CIF", the
+ *     mipi-csi2-hw probe, and rkisp_hw's "no find phandle sram" / "No reserved memory region.
+ *     default cma area!".
+ *
+ * Not one of these is used on a T40: no camera is fitted (the GC2145 and every capture path
+ * are off on stock, below), and nothing in the image opens the NPU. So the blocks are taken
+ * out of the tree, which is the runtime state stock has. The camera chain's other nodes follow
+ * for the same reason: mipi-csi2-hw@fdfb0000 is the 6.12 split of the 4.19 mipi-csi2@fdfb0000
+ * that stock has "disabled" (reference:1872-1884) and is bound by the CIF driver
+ * (CONFIG_VIDEO_ROCKCHIP_CIF, stock.config:2882), "okay" in the 6.12 base itself
+ * (rk356x.dtsi:1664); csi2-dphy2 is "disabled" on stock (reference:3830) and enabled by the EVB1
+ * base (rk3566-evb1-ddr4-v10.dtsi:110-111), and probed here ("csi2 dphy2 probe successfully!").
+ * The IOMMUs keep stock's "okay" (reference:1532, :1915): stock's kernel builds the IOMMU
+ * driver and binds them, and without a master they sit idle.
+ *
+ * bus-npu (rk356x.dtsi:1251, "rockchip,rk3568-bus", busfreq-policy "clkfreq"; enabled by
+ * rk3568-evb.dtsi:370) goes with it, although stock leaves it "okay" (reference:1488-1498): all it does is watch the NPU clock
+ * (clocks = <&scmi_clk SCMI_CLK_NPU>) and move vdd_logic ahead of a rate change
+ * (drivers/devfreq/rockchip_bus.c:307-325, rockchip_bus_clkfreq: set once, then a clk notifier). With no NPU driver nothing ever changes
+ * that clock -- on the 1.4.5 bench units clk_scmi_npu sits at 198 MHz, the npu power domain is
+ * off-0 (pm_genpd_summary), and vdd_logic is held at 875 mV by the dmc and the VOP anyway
+ * (regulator_summary) -- so the device only costs its probe and three boot lines: "rockchip,bus
+ * bus-npu: Failed to get leakage" (KERN_ERR, rockchip_opp_select.c:563-577), "pvtm = ...", "avs=0".
+ * ===========================================================================
+ */
+&rknpu {
+	status = "disabled";    /* stock.config:5098 -- stock never binds npu@fde40000 */
+};
+
+&bus_npu {
+	status = "disabled";    /* only follows the NPU clock; see above */
+};
+
+/*
+ * ===========================================================================
+ * Camera capture path (DVP, not MIPI): rkcif_dvp + gc2145 endpoint (diff:4386-4396).
+ * The EVB used the MIPI CIF path; T40 uses the parallel DVP bus.
+ *
+ * Stock keeps every capture path off: rkcif_dvp "disabled" (reference:1922), rkcif_mipi_lvds
+ * "disabled" (reference:1947), both sditf nodes "disabled" (reference:1940, :1954). The EVB1
+ * base enables rkcif, rkcif_mmu AND rkcif_mipi_lvds with an endpoint into mipi_csi2
+ * (rk3566-evb1-ddr4-v10.dtsi:361-378, same lines on 6.1/6.6/6.12), so the MIPI path is turned
+ * off here, and the CIF block itself with it (see the table above: stock builds no CIF driver).
+ * ===========================================================================
+ */
+&rkcif {
+	status = "disabled";    /* stock.config:2882 -- stock never binds rkcif@fdfe0000 */
+};
+
+&mipi_csi2_hw {
+	status = "disabled";    /* bound by the CIF driver; stock's mipi-csi2@fdfb0000 reference:1884 */
+};
+
+&rkcif_mipi_lvds {
+	status = "disabled";    /* reference:1947 */
+};
+
+&rkcif_dvp {
+	status = "disabled";    /* reference:1922 */
+	port {
+		dvp_in_bcam: endpoint {
+			remote-endpoint = <&gc2145_out>;
+			bus-width = <8>;
+			hsync-active = <1>;
+			vsync-active = <0>;
+		};
+	};
+};
+
+/*
+ * ===========================================================================
+ * ISP: stock leaves the ISP hardware block on and everything that would feed it off --
+ * rkisp@fdff0000 "okay" (reference:1971), its iommu@fdff1a00 "disabled" (reference:1985),
+ * rkisp-vir0/-vir1 "disabled" (reference:1992, :1999), csi2-dphy-hw "okay"
+ * (reference:3809), csi2-dphy0/1/2 "disabled" (reference:3816, :3823, :3830),
+ * mipi-csi2@fdfb0000 "disabled" (reference:1882). The EVB1 base enables csi2_dphy1
+ * (rk3566-evb1-ddr4-v10.dtsi:73), mipi_csi2 (:297), rkisp_mmu (:384) and rkisp_vir0 with
+ * an endpoint into dphy1 (:388-399) for its MIPI cameras, which the T40 removed (the
+ * &ov5695/&ov02k10 disables above). Left on, every 6.6/6.12 boot logged "/rkisp-vir0:
+ * Fixed dependency cycle(s) with /csi2-dphy1", rkisp_hw "can't request region for
+ * resource [mem 0xfdff0000-0xfdffffff]" (-EBUSY: the base-enabled iommu@fdff1a00 maps
+ * its 0x100 inside that window, rk356x.dtsi:1731 vs :1749 on 6.12), "rkisp-vir0: update
+ * sensor failed", "Failed to register subdev notifier(-19)" and "Failed to register
+ * platform subdevs:-19" (2YHA23621N3A10043499, 6.12.69, 2026-09-14). rkisp and
+ * csi2_dphy_hw are "okay" on stock too, but its kernel builds neither driver (the table above
+ * the CIF section), so both go as well.
+ * ===========================================================================
+ */
+&rkisp {
+	status = "disabled";    /* stock.config:2884 -- stock never binds rkisp@fdff0000 */
+};
+
+&csi2_dphy_hw {
+	status = "disabled";    /* stock.config:5022 -- stock never binds csi2-dphy-hw@fe870000 */
+};
+
+&csi2_dphy2 {
+	status = "disabled";    /* reference:3830 */
+};
+
+&rkisp_mmu {
+	status = "disabled";    /* reference:1985 */
+};
+
+&rkisp_vir0 {
+	status = "disabled";    /* reference:1992 */
+};
+
+&csi2_dphy1 {
+	status = "disabled";    /* reference:3823 */
+};
+
+&mipi_csi2 {
+	status = "disabled";    /* reference:1882 */
+};
+
+/*
+ * ===========================================================================
+ * GMAC1 RGMII + external PHY@0 (diff:1535-1575). EVB had gmac1 disabled.
+ * ===========================================================================
+ */
+&gmac1 {
+	phy-mode = "rgmii";
+	clock_in_out = "input";
+	snps,reset-gpio = <&gpio3 RK_PC3 GPIO_ACTIVE_HIGH>;    /* reference:2022 0x78 0x13 0x00 — cell flag 0x00; active-low is applied via snps,reset-active-low below */
+	snps,reset-active-low;
+	snps,reset-delays-us = <0 20000 100000>;
+	/* The RGMII clock route: stock names the external clkin (reference, gmac1_clkin), but
+	 * on this T40 that selection fails the DMA reset at probe -- on the mainline kernel
+	 * (models/t40/dts/rk3566-t40-mainline.dts:279-284, its working first boot kept
+	 * clk_mac1_2top) and identically on the 6.1 BSP ("stmmac_hw_setup: DMA engine
+	 * initialization failed", 2026-09-12). Same route as mainline: the internal one. */
+	assigned-clocks = <&cru SCLK_GMAC1_RX_TX>, <&cru SCLK_GMAC1_RGMII_SPEED>, <&cru SCLK_GMAC1>;
+	assigned-clock-parents = <&cru SCLK_GMAC1_RGMII_SPEED>, <&cru SCLK_GMAC1>, <&cru CLK_MAC1_2TOP>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&gmac1m0_miim
+		     &gmac1m0_tx_bus2
+		     &gmac1m0_rx_bus2
+		     &gmac1m0_rgmii_clk
+		     &gmac1m0_rgmii_bus>;
+	tx_delay = <0x4f>;
+	rx_delay = <0x00>;
+	phy-handle = <&rgmii_phy0>;
+	status = "okay";
+};
+
+&mdio1 {
+	rgmii_phy0: phy@0 {
+		compatible = "ethernet-phy-ieee802.3-c22";
+		reg = <0x0>;
+	};
+};
+
+/*
+ * ===========================================================================
+ * SDMMC1 = WiFi SDIO (diff:1419-1454). EVB carried WiFi on sdmmc2; T40 on sdmmc1.
+ * ===========================================================================
+ */
+&sdmmc1 {
+	max-frequency = <150000000>;
+	supports-sdio;
+	bus-width = <4>;
+	disable-wp;
+	cap-sd-highspeed;
+	cap-sdio-irq;
+	keep-power-in-suspend;
+	mmc-pwrseq = <&sdio_pwrseq>;
+	non-removable;
+	pinctrl-names = "default";
+	pinctrl-0 = <&sdmmc1_bus4 &sdmmc1_cmd &sdmmc1_clk>;
+	sd-uhs-sdr104;
+	status = "okay";
+};
+
+/* EVB's sdmmc2 SDIO is unused on T40 (diff:1525-1546 sdmmc2 -> disabled) */
+&sdmmc2 {
+	status = "disabled";
+};
+
+/*
+ * sdmmc0 (dwmmc@fe2b0000, the SD-card slot): "disabled" on the stock T40 (reference:2770),
+ * and on the 4.19 EVB1 too (no dwmmc@fe2b0000 hunk in the diff). The 6.x EVB base enables it
+ * (rk3568-evb.dtsi:1725-1739 on 6.12) with the sdmmc0 pin groups, and sdmmc0-bus4's GPIO1-D5
+ * is uart6's RX on this board (uart6m1_xfer above, diff:135), so every BSP boot logged "pin
+ * gpio1-29 already requested by fe6a0000.serial; cannot claim for fe2b0000.mmc" and
+ * "dwmmc_rockchip fe2b0000.mmc: Error applying setting, reverse things back"
+ * (2YHA23621N3A10043499, 6.12.69, 2026-09-14).
+ */
+&sdmmc0 {
+	status = "disabled";            /* reference:2770 */
+};
+
+/*
+ * ===========================================================================
+ * SPI3 bus3 + NovaStar nova_spi@30 child (diff:4901-4909). pinmux m0 -> m1.
+ * ===========================================================================
+ */
+&spi3 {
+	max-freq = <48000000>;          /* diff:4905 0x2dc6c00 */
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi3m1_cs0 &spi3m1_pins>;
+	status = "okay";
+
+	nova_spi@30 {
+		compatible = "nova,nova_spi_bus3_cs0";
+		reg = <0x0>;
+		id = <0x0>;
+		spi-max-frequency = <32000000>;     /* diff 0x1e84800 */
+		status = "okay";
+	};
+};
+
+/*
+ * ===========================================================================
+ * UART pinmux remaps (diff:131,135,139,143). uart1 rtsn m1->m0, 6 m0->m1,
+ * 7 m0->m2, 9 m0->m2. uart7/uart9 brought up for T40 (diff:4740,4755 okay).
+ * ===========================================================================
+ */
+/*
+ * uart0 (serial@fdd50000, /dev/ttyS0): the HDMI stitching-control port, product.ini
+ * `serial_hdmi_1=/dev/ttyS0` (models/t40/product.ini:24). Stock has it "okay" on uart0-xfer
+ * (reference:1269-1281, pinctrl-0 <0x3e> = uart0-xfer <0 C0 3>,<0 C1 3>, reference:4587-4589),
+ * and it is in use: on stock T40 24819A000000026 (Android 11, kernel 4.19, 2026-09-23)
+ * /proc/tty/driver/serial reports `0: uart:16550A mmio:0xFDD50000 ... tx:25271141`, the port is
+ * held open by /vendor/bin/hw/nova.hardware.novadevicemanager@1.0-service, and pinmux-pins shows
+ * pins 16/17 as "fdd50000.serial function uart0 group uart0-xfer". The mainline T40 DT enables it
+ * too (rk3566-t40-mainline.dts:359).
+ *
+ * This file never carried it, and the 6.12 base leaves uart0 "disabled" (rk356x.dtsi:998; no
+ * EVB file enables it), so on NovaOS 1.4.5 there is no ttyS0 at all and nova-device-manager logs
+ * `serial port="HDMI" path="/dev/ttyS0" present=false`. Worse, two EVB power switches sat on its
+ * pads -- vcc3v3_lcd0_n on GPIO0-C0 and vcc_camera on GPIO0-C1 (rk3566-evb1-ddr4-v10.dtsi:430-433,
+ * :38-47, :464-467) -- where the T40 has them elsewhere; both are moved to the stock pins below.
+ */
+&uart0 {
+	status = "okay";                /* reference:1280; pinctrl-0 = uart0_xfer is the base's (rk356x.dtsi:994) */
+};
+
+/*
+ * The EVB panel/camera power switches, on the T40's own pads. None of the three has an enabled
+ * consumer (the DSI panels are off above and the GC2145 is disabled), so they only drive a pad:
+ * stock drives GPIO0-B7 high (vcc_camera, always-on) and GPIO0-C5 low (the two lcd switches,
+ * disabled as unused at late init) -- /sys/kernel/debug/gpio on stock 24819A000000026:
+ * `gpio-15 vcc_camera out hi`, `gpio-21 vcc3v3_lcd0_n out lo`. The EVB's pads for them are
+ * uart0's TX/RX (C0, C1) and GPIO0-C2, which stock leaves unclaimed.
+ *
+ * Stock names GPIO0-C5 THREE times -- vcc3v3_lcd0_n, vcc3v3_lcd1_n (reference:4988, :5001) and
+ * the leds/work heartbeat -- and the live stock unit shows only the first as its holder. One
+ * owner is kept here: vcc3v3_lcd0_n on C5, the holder stock actually runs with, and
+ * vcc3v3_lcd1_n is taken out rather than left driving the EVB's GPIO0-C2 low or double-claiming
+ * C5 (tools/kernel/dt_gate.py fails two DT claimants of one GPIO). Its only consumer, dsi1's
+ * panel, is off in the base (rk3568-evb.dtsi:724-725), so the pad states are exactly stock's:
+ * B7 high, C5 low, C0/C1 uart0, C2 untouched.
+ */
+&vcc_camera {
+	gpio = <&gpio0 RK_PB7 GPIO_ACTIVE_HIGH>;       /* reference:5072 <0x34 0x0f 0x00> */
+};
+
+&camera_pwr {
+	rockchip,pins = <0 RK_PB6 RK_FUNC_GPIO &pcfg_pull_none>;   /* reference:4030 <0 0x0e 0 0x103> */
+};
+
+&vcc3v3_lcd0_n {
+	gpio = <&gpio0 RK_PC5 GPIO_ACTIVE_HIGH>;       /* reference:4988 <0x34 0x15 0x00> */
+};
+
+&vcc3v3_lcd1_n {
+	status = "disabled";            /* stock reference:5001 puts it on C5 beside lcd0_n; see above */
+};
+
+&uart1 {
+	/* reference:3407 -> the uart1m1-xfer group only (phandle 0xe2): no ctsn -- GPIO4-C1 is
+	 * the RELAY line of the vendor gpio list (gpio_gpios GPIO4-C1), and claiming it for the
+	 * UART made drv_gpio's request warn "pin 145 already requested by fe650000.serial"
+	 * on the 6.1 BSP (measured 2026-09-12). */
+	pinctrl-0 = <&uart1m1_xfer>;
+};
+
+&uart6 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart6m1_xfer>;
+	status = "okay";
+};
+
+&uart7 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart7m2_xfer>;
+	status = "okay";
+};
+
+&uart9 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart9m2_xfer>;
+	status = "okay";
+};
+
+/*
+ * UART DMA channels that are never used. Every rk356x UART node carries `dmas` and no
+ * `dma-names` (rk356x.dtsi:3045 for uart1 and the same on the others; stock reference:3404 and
+ * :3494 the same), so the first open of each port asked of_dma for a channel by name, got
+ * "of_dma_request_slave_channel: dma-names property of node '/serial@fe650000' missing or empty"
+ * (KERN_ERR, drivers/dma/of-dma.c:271-273) and ran in interrupt mode -- which is how every T40 UART
+ * has always run, stock included (stock dmesg.txt:1987-1988, :2476-2477; /proc/tty/driver/serial
+ * and /proc/interrupts on the 1.4.5 bench units: ttyS1 4759 interrupts, no DMA). Deleting `dmas`
+ * on every enabled port, the console uart2 included, makes that the declared configuration, and
+ * kernel/patches/0049 (8250_dw) then hooks up no DMA for a devicetree port without `dmas`: the
+ * "failed to request DMA, use interrupt mode" warning of each open and the console's "forbid DMA
+ * for kernel console" (8250_port.c:2481-2495) have nothing left to report. The ports and their
+ * throughput are unchanged.
+ */
+&uart2 {
+	/delete-property/ dmas;
+};
+
+&uart0 {
+	/delete-property/ dmas;
+};
+
+&uart1 {
+	/delete-property/ dmas;
+};
+
+&uart6 {
+	/delete-property/ dmas;
+};
+
+&uart7 {
+	/delete-property/ dmas;
+};
+
+&uart9 {
+	/delete-property/ dmas;
+};
+
+/*
+ * ===========================================================================
+ * Audio: SPDIF m0->m1 pinmux (diff:117) + PDM m1->m0 mics (diff:99-104) — the
+ * two nodes below.
+ *
+ * HDMI audio is the base's card: rk3568-evb.dtsi's hdmi-sound ("rockchip,hdmi", i2s0_8ch ->
+ * hdmi, mclk-fs 128) is "okay" and is ALSA card 1 "rockchip-hdmi" (T60 25925A000000763,
+ * 2026-10-01). Stock's equivalent is a simple-audio-card of the same pair (diff:1798-1811);
+ * i2s1 use-ext-amplifier (diff:1912) is not ported (the T40 has no amplifier or jack).
+ *
+ * That HDMI audio is not only for a sink: it is the FPGA's audio source. The GSV1011 receiver
+ * recovers the audio clock from the SoC's ACR packets (N / CTS) and drives its I2S pins to the
+ * FPGA (U10 MCLK, R10 SCLK, M10 LRCK, N9 SD) only while it reports audio lock (0x22:0x04;
+ * crates/taurus/gsv-runtime/src/t40_audio_tx.rs). See &hdmi below for the CTS.
+ * ===========================================================================
+ */
+
+/*
+ * rockchip,cts-manual: send the computed CTS (TMDS clock x N / (128 x fs), dw-hdmi.c
+ * hdmi_set_clk_regenerator) instead of the controller's measured one. The 6.12 BSP measures
+ * CTS against the I2S clock, which dw_hdmi_i2s_audio_disable gates after every stream, while N
+ * stays set; measured on the T60, idle: N 6144, CTS3..1 0b f8 be (784574, against 148500 for
+ * 1080p60). The receiver then has no lock between streams and has to re-acquire it at every
+ * stream start (0x22:0x04 flickering 00 / 01 in the first seconds of a tone, so the I2S gate
+ * 0x00:0x9d followed it). Stock (4.19) holds lock with no audio playing (0x22:0x04 = 01,
+ * 0x22:0x19 = c0, device-artifacts/T40/2YHA23621N3A10043488/gsv_i2c_capture). The property
+ * is read once at bind (dw-hdmi.c dw_hdmi_probe: of_property_read_bool), so it needs the DTB.
+ *
+ * nova,hdmi-full-range: the GSV1011 passes the SoC's RGB to the sender FPGA, which keeps no range
+ * stage, so the pixels must leave the SoC at full range (models/t40/README.md, "Black level"):
+ * the RGB quantization range defaults to full whatever the receiver's EDID says, the CSC stays out
+ * of the path and the AVI infoframe says full (kernel/patches/0006, 0013, 0074; read at bind).
+ */
+&hdmi {
+	rockchip,cts-manual;
+	nova,hdmi-full-range;
+};
+&spdif_8ch {
+	/*
+	 * DISABLED: GPIO3-C5 (pin 117) is gmac1's MDIO on this board, not an S/PDIF output.
+	 *
+	 * The stock tree claims the pad twice, at two muxes:
+	 *   - ethernet@fe010000 "okay", pinctrl-0 includes gmac1m0-miim = <3 C4 mux3>,<3 C5 mux3>
+	 *     (reference:2028 -> :4093-4096; 6.12 group rk3568-pinctrl.dtsi:638-644, whose SoC
+	 *     function names are `gmac1_mdcm0` and `gmac1_mdiom0`);
+	 *   - spdif@fe460000 "okay", pinctrl-0 = spdifm1-tx = <3 C5 mux2> (reference:3057-3059 ->
+	 *     :4504-4506; 6.12 group rk3568-pinctrl.dtsi:2178-2182). The m0->m1 move is the T40's
+	 *     own (diff:116-118) and is kept below so the stock routing stays recorded.
+	 * pinmux refuses the second mux owner (pinmux.c:132-139), so the DT decides nothing and
+	 * probe order does.
+	 *
+	 * MDIO is the truth. gmac1 drives an external RTL8211F over that bus -- the node has an
+	 * `mdio` child with `phy@0` and a `phy-handle` to it (reference:2034-2046), the T40 jack
+	 * LEDs are programmed through it (kernel/modules/t40/eth_led.c), and the fleet negotiates a link: "rk_gmac-dwmac fe010000.ethernet eth0:
+	 * Link is Up - 1Gbps/Full" (device-artifacts/T40/2YHA23621N3A10043499/nova-os/
+	 * uart-612-fixes-20260913/uart-6.12.69-libmali-47627443-net-parity.log:1414), which is
+	 * only reachable by reading the PHY's registers over GPIO3-C5. An MDIO line cannot be
+	 * shared or re-muxed; the S/PDIF alternative on that pad is unusable on this board.
+	 *
+	 * Nothing wants S/PDIF here either: stock ships `spdif-sound` and `spdif-out` "disabled"
+	 * (reference:4912, :4926, both disabled below), so the controller has no card and no sink
+	 * on stock, and the 4.19 tree left it "okay" only because nothing forced the question.
+	 * It does not probe today -- the same log shows "pin gpio3-21 already requested by
+	 * fe010000.ethernet; cannot claim for fe460000.spdif" and "rockchip-spdif fe460000.spdif:
+	 * Error applying setting, reverse things back" (:643-646) -- so this removes four error
+	 * lines and one attempt to re-mux the live MDIO pad, and loses no working function.
+	 */
+	pinctrl-0 = <&spdifm1_tx>;      /* diff:116-118 — stock's m0->m1 routing, recorded */
+	status = "disabled";
+};
+
+&pdm {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pdmm0_clk
+		     &pdmm0_clk1
+		     &pdmm0_sdi0
+		     &pdmm0_sdi1
+		     &pdmm0_sdi2
+		     &pdmm0_sdi3>;
+};
+
+/*
+ * ===========================================================================
+ * USB OTG (dwc3@fcc00000) — FORCE PERIPHERAL for the headless debug gadget.
+ * ===========================================================================
+ * The vendor T40 ships this controller as `dr_mode = "otg"`
+ * (reference rk3566-t40-ddr4-v10.dts:615, node /usbdrd/dwc3@fcc00000, alias
+ * `usbdrd_dwc3` at reference:5267) with role detection driven by the usb2phy
+ * otg-port extcon (reference:630 `extcon = <0x24>` -> usb2-phy@fe8a0000,
+ * otg-port at reference:3855, alias `u2phy0_otg` at reference:5524).
+ *
+ * nova-os uses this single USB OTG port (the dwc3 controller; the physical connector
+ * type on the T40 chassis is NOT confirmed — it is NOT USB-C) as a device-side debug link
+ * (USB-CDC gadget: ssh root@10.55.0.1 + /dev/ttyGS0 console — the analogue of
+ * stock Android's "USB virtual IP"). In "otg" mode the dwc3 only presents a UDC
+ * (/sys/class/udc, required for the gadget to bind) once the usb2phy's bvalid/ID
+ * role detection decides "peripheral" — which on RK3566 depends on the host
+ * actually asserting VBUS and is timing/cable-flaky. A gadget that can't bind is
+ * a dead debug link. So we pin the LINUX-side role to peripheral: the dwc3 always
+ * exposes a UDC and the gadget binds deterministically on every boot.
+ *
+ * SAFETY: dr_mode is a Linux-driver-only setting. Maskrom/U-Boot loader USB
+ * (RKDevTool flashing, which runs PRE-Linux) is unaffected — the SoC still
+ * enumerates as a Rockchip download device in maskrom regardless of this.
+ * Trade-off: this port can no longer act as a USB *host* under Linux (no
+ * keyboard/USB-stick on the OTG port). T40 has a dedicated host controller
+ * (/usbhost/dwc3@fd000000, dr_mode="host", reference:651) for that, so nothing
+ * the product needs is lost.
+ */
+&usbdrd_dwc3 {
+	dr_mode = "peripheral";
+	/*
+	 * In otg the dwc3 consults the extcon for role; pinned to peripheral it
+	 * must not wait on extcon role events, so drop the extcon reference. With
+	 * extcon gone dwc3_get_extcon() (core.c:1850) sets dwc->edev = NULL, which
+	 * is harmless in peripheral mode — dwc3_core_init_mode() (core.c:1500-1517)
+	 * calls dwc3_gadget_init() unconditionally for USB_DR_MODE_PERIPHERAL and
+	 * never consults dwc->edev (dwc3_drd_init is OTG-only), so the UDC appears.
+	 */
+	/delete-property/ extcon;
+	/*
+	 * The RK3566 OTG port is USB2-only (no SuperSpeed combphy) — rk3566.dtsi:47
+	 * already narrows the controller to one usb2-phy + maximum-speed=high-speed.
+	 * Re-state it here so our override is independent of base include order.
+	 */
+	maximum-speed = "high-speed";
+	/*
+	 * Size the TX FIFOs per configuration, in the driver. The controller's reset map
+	 * (GTXFIFOSIZ 1-5 = 0x184 words, 6 = 0x2a, 7-9 = 0; RAM1 0x800 words, MDWIDTH 64, measured on
+	 * a bench T40 2026-11-16) feeds five IN endpoints, and the access gadget needs seven:
+	 * RNDIS 2 + ACM 2 + ADB 1 + the CDC-ECM link a Mac uses 2 (sbin/nova-usb-access head). The
+	 * sixth and seventh got no FIFO, their requests never left the ring, and macOS saw the ECM link
+	 * `inactive`. With `tx-fifo-resize` (dwc3 core.c dwc3_get_properties: do_fifo_resize) the
+	 * driver clears the map at every SET_CONFIGURATION (ep0.c dwc3_ep0_set_config ->
+	 * dwc3_gadget_clear_tx_fifos) and gives each IN endpoint its FIFO as it is enabled
+	 * (gadget.c __dwc3_gadget_ep_enable -> the Rockchip __dwc3_gadget_resize_tx_fifos: bulk
+	 * 3 x 512 B = 196 words, interrupt 64 B = 10 words). The seven need 4 x 196 + 3 x 10 = 814
+	 * words after ep0's 0x42, well inside 0x800, and the map is rebuilt by the driver on every
+	 * host configuration, so a controller reset cannot leave it at the reset values. Measured
+	 * without this property: a dwc3 re-probe put the reset map back, and the ECM link went dead
+	 * until nova-usb-access laid the FIFOs out again by hand.
+	 */
+	tx-fifo-resize;
+	status = "okay";
+};
+
+/*
+ * The OTG-port USB2 PHY must drive the data lines as a device even when the
+ * host's VBUS sense is marginal.
+ *
+ * `rockchip,vbus-always-on`: rockchip_usb2phy_otg_port_init() sets
+ * EXTCON_USB=true and skips the bvalid-polling otg state machine
+ * (phy-rockchip-inno-usb2.c:2370-2375), and rockchip_usb2phy_init() does NOT
+ * schedule otg_sm_work when vbus_always_on (…:860-871, gated `!vbus_always_on`).
+ * So the phy treats the port as connected without waiting on a clean VBUS edge —
+ * the "peripheral always available" intent.
+ *
+ * `rockchip,utmi-avalid`: make the phy read VBUS-valid from the GRF utmi_avalid
+ * register (…:1267-1269) instead of the analog VBUSDET pin, which can float on a
+ * marginal cable. Inert on the vbus_always_on path (the SM is skipped) but a
+ * grounded belt-and-suspenders for VBUS detection. (Property consumed by
+ * rockchip,rk3568-usb2phy otg-port — reference otg-port at :3855.)
+ */
+&u2phy0_otg {
+	rockchip,vbus-always-on;
+	rockchip,utmi-avalid;
+	status = "okay";
+};
+
+/*
+ * vcc5v0_otg (the OTG port's vbus-supply, rk3568-evb.dtsi:1767) on the T40's pad: GPIO0_A7.
+ *
+ * Stock: `vcc5v0-otg-regulator { enable-active-high; gpio = <0x34 0x07 0x00>; pinctrl-0 =
+ * vcc5v0-otg-en; regulator-name = "vcc5v0_otg"; }` (reference:4974-4982), group
+ * `vcc5v0-otg-en { rockchip,pins = <0x00 0x07 0x00 0x103>; }` = GPIO0_A7, func 0, pull-none
+ * (reference:4733-4735, 0x103 = pcfg-pull-none :3973-3975). The diff moves both off the EVB's
+ * GPIO0_A5 (diff:3982-3988 gpio, diff:2982-2987 pin group) and drops min/max (diff:3990-3992) and
+ * vin-supply (diff:3993-3994). This file used to carry none of that hunk, so NovaOS drove the
+ * EVB's A5 -- a pad the stock tree never names -- low, and left A7 alone: live NovaOS T40
+ * 192.168.1.114 (2026-10-01) `gpio-5 (vcc5v0-otg-regulator) out lo`, pinmux pin 7 unclaimed.
+ *
+ * A7 is also the RK3566 FLASH_VOL_SEL strap (rk3568-pinctrl.dtsi:532 flash_volsel = <0 RK_PA7 1>;
+ * VCCIO2 select "from GPIO_0A7 (default)", rk3568-evb.dtsi:1545-1549), and the T40 pulls it high
+ * for a 1.8 V eMMC domain (same unit, read only: GPIO0 EXT_PORT 0xfdd60070 = 0x1b07feda, bit 7
+ * set; PMU_GRF_IO_VSEL0 0xfdc20140 = 0; mmc0 HS200 at 1.80 V). Reproducing stock is still right,
+ * because stock does exactly this, before the eMMC comes up, on every boot: the stock 4.19
+ * fixed regulator requests a non-boot-on enable GPIO OUT_INIT_LOW at probe (kernel-4.19
+ * drivers/regulator/fixed.c:153-168 -> core.c regulator_ena_gpio_request), and the stock
+ * V4.7.7 dmesg of 2YHA23621N3A10043515 (NovaStar-assets device-artifacts/T40/2YHA23621N3A10043515/
+ * live_audit_V040707CN1501_20260403/dmesg.txt) has the OTG phy linked to regulator.5 at
+ * 0.174 s (:174), `mmc2: new HS200 MMC card` at 0.957 s (:568), `vcc5v0_otg: disabling` at
+ * 32 s (:1682) and no mmc error through 1901 s. The 6.12 fixed.c does the same (OUT_LOW unless
+ * regulator-boot-on, fixed.c:305-308), so the pad goes low at probe as on stock.
+ *
+ * NovaOS never turns it on in normal use: with dr_mode "peripheral" the PHY only sets device
+ * mode, which disables the supply (phy-rockchip-inno-usb2.c:1073-1074); only an ID-pin fall (an
+ * OTG host adapter, id irq armed for PERIPHERAL at :847-852, handler :1833-1878) or host mode
+ * (:1083-1085) enables it -- the same triggers stock's "otg" port had. Live regulator_summary:
+ * vcc5v0_otg use 0. Nothing else in the compiled tree names GPIO0_A5 or GPIO0_A7 after this
+ * (tools/kernel/dt_gate.py refusals; tests/test-t40-otg-vbus-pin.py).
+ */
+&vcc5v0_otg {
+	gpio = <&gpio0 RK_PA7 GPIO_ACTIVE_HIGH>;	/* reference:4977 <0x34 0x07 0x00>; diff:3982-3988 */
+	/delete-property/ regulator-min-microvolt;	/* diff:3990-3992 */
+	/delete-property/ regulator-max-microvolt;
+	/delete-property/ vin-supply;			/* diff:3993-3994 */
+};
+
+&vcc5v0_otg_en {
+	rockchip,pins = <0 RK_PA7 RK_FUNC_GPIO &pcfg_pull_none>;	/* reference:4734; diff:2982-2987 */
+};
+
+/*
+ * ===========================================================================
+ * NovaStar platform nodes (diff additions; no EVB equivalent).
+ * ===========================================================================
+ */
+/ {
+	/* diff:1004-1009 */
+	devinfo: devinfo {
+		compatible = "novastar,devinfo";
+		status = "okay";
+	};
+
+	/* diff:1653-1661 — FPGA MDIO + reset over GPIO bit-bang */
+	fpga_phy: fpga_phy {
+		compatible = "nova,fpga_phy";
+		/* Descriptor bindings for the maintained driver; stock aliases below
+		 * retain the reference DT ABI and address exactly the same pins. */
+		mdck-gpios = <&gpio4 RK_PB3 GPIO_ACTIVE_HIGH>;
+		mdio-gpios = <&gpio4 RK_PB2 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpio3 RK_PD5 GPIO_ACTIVE_HIGH>;
+		mdck_gpio = <&gpio4 RK_PB3 GPIO_ACTIVE_HIGH>;   /* 0xd1 0x0b 0x00 */
+		mdio_gpio = <&gpio4 RK_PB2 GPIO_ACTIVE_HIGH>;   /* 0xd1 0x0a 0x00 */
+		reset_gpio = <&gpio3 RK_PD5 GPIO_ACTIVE_HIGH>;  /* 0x78 0x1d 0x00 */
+		status = "okay";
+	};
+
+	/* diff:1664-... — boot-time GPIO line config table */
+	gpio_gpios: gpio_gpios {
+		compatible = "nova_gpios";
+
+		GPIO0-C3 { gpios = <&gpio0 RK_PC3 GPIO_ACTIVE_HIGH>; mode = "output"; default-state = "on";  set_pull = "none"; };
+		GPIO0-C4 { gpios = <&gpio0 RK_PC4 GPIO_ACTIVE_HIGH>; mode = "output"; default-state = "on";  set_pull = "none"; };
+		GPIO0-C6 { gpios = <&gpio0 RK_PC6 GPIO_ACTIVE_HIGH>; mode = "output"; default-state = "off"; set_pull = "none"; };
+		GPIO0-D3 { gpios = <&gpio0 RK_PD3 GPIO_ACTIVE_HIGH>; mode = "output"; default-state = "on";  set_pull = "none"; };
+		GPIO1-A4 { gpios = <&gpio1 RK_PA4 GPIO_ACTIVE_HIGH>; mode = "input";  default-state = "on";  set_pull = "none"; };
+		GPIO1-B0 { gpios = <&gpio1 RK_PB0 GPIO_ACTIVE_HIGH>; mode = "output"; default-state = "off"; set_pull = "none"; };
+		GPIO1-B2 { gpios = <&gpio1 RK_PB2 GPIO_ACTIVE_HIGH>; mode = "output"; default-state = "off"; set_pull = "none"; };
+		GPIO2-A1 { gpios = <&gpio2 RK_PA1 GPIO_ACTIVE_HIGH>; mode = "output"; default-state = "on";  set_pull = "none"; };
+		GPIO4-A0 { gpios = <&gpio4 RK_PA0 GPIO_ACTIVE_LOW>;  mode = "output"; default-state = "on";  set_pull = "none"; };
+		GPIO4-A1 { gpios = <&gpio4 RK_PA1 GPIO_ACTIVE_LOW>;  mode = "output"; default-state = "on";  set_pull = "none"; };
+		GPIO4-C0 { gpios = <&gpio4 RK_PC0 GPIO_ACTIVE_HIGH>; mode = "output"; default-state = "on";  set_pull = "none"; };
+		GPIO4-C1 { gpios = <&gpio4 RK_PC1 GPIO_ACTIVE_HIGH>; mode = "output"; default-state = "on";  set_pull = "none"; };
+		GPIO4-C4 { gpios = <&gpio4 RK_PC4 GPIO_ACTIVE_HIGH>; mode = "output"; default-state = "on";  set_pull = "none"; };
+	};
+
+	/* diff:197-202 — ADC version-strap channel on saradc ch1 */
+	adc_version: adc_version {
+		compatible = "nova,adc_version";
+		io-channels = <&saradc 1>;
+		io-channel-names = "adc_version";
+		keyup-threshold-microvolt = <1800000>;
+	};
+};
+
+/*
+ * ADC keys: EVB volume/menu/back -> T40 nova_reset / nova_switch (diff:164-202).
+ * The base defines `adc_keys` on saradc ch0; replace its children + tighten poll.
+ */
+&adc_keys {
+	io-channels = <&saradc 0>;
+	keyup-threshold-microvolt = <1800000>;
+	poll-interval = <50>;           /* diff:163 0x32 */
+
+	/delete-node/ back-key;
+	/delete-node/ menu-key;
+	/delete-node/ vol-down-key;
+	/delete-node/ vol-up-key;
+
+	nova-reset-key {
+		label = "nova_reset";
+		linux,code = <0x121>;       /* BTN_TRIGGER_HAPPY1 */
+		press-threshold-microvolt = <1750>;     /* diff 0x6d6 */
+	};
+
+	nova-switch-key {
+		label = "nova_switch";
+		linux,code = <0x122>;       /* BTN_TRIGGER_HAPPY2 */
+		press-threshold-microvolt = <980000>;    /* reference:4786 0xef420 — stock (was wrongly 1750) */
+	};
+};
+
+&saradc {
+	status = "okay";
+};
+
+/*
+ * ===========================================================================
+ * PCIe 3v3 regulator: EVB regulator-fixed vcc3v3_pcie -> T40 regulator-gpio
+ * pcie20_3v3 (diff:1663-1766). PCIe controllers stay disabled on T40
+ * (diff:2855 pcie3x2 disabled).
+ * ===========================================================================
+ */
+&vcc3v3_pcie {
+	/* EVB regulator-fixed vcc3v3_pcie -> T40 regulator-gpio pcie20_3v3 */
+	compatible = "regulator-gpio";
+	regulator-name = "pcie20_3v3";
+	regulator-min-microvolt = <100000>;
+	regulator-max-microvolt = <3300000>;
+	gpios = <&gpio0 RK_PD4 GPIO_ACTIVE_HIGH>;    /* 0x34 0x1c 0x00 */
+	gpios-states = <0x1>;
+	states = <100000 0x0>, <3300000 0x1>;
+	/delete-property/ enable-active-high;
+	/delete-property/ gpio;
+	/delete-property/ startup-delay-us;
+};
+
+&pcie2x1 {
+	/* diff:2855 — PCIe controller disabled on T40 (RK3566 has pcie2x1, not pcie3x2) */
+	status = "disabled";
+};
+
+/*
+ * ===========================================================================
+ * WiFi/BT: EVB ap6398s -> T40 ap6212 (diff:5659,6002). BT/WLAN reset GPIOs
+ * remap to T40 banks. wireless_bluetooth disabled on T40 (diff:5651).
+ * ===========================================================================
+ */
+&wireless_wlan {
+	wifi_chip_type = "ap6212";
+	/* Host wake: stock `WIFI,host_wake_irq = <0x120 0x0f 0x00>` (diff:4169) -- gpio2, pin
+	 * 0x0f = RK_PB7 (the mainline dts carries the same pin, rk3566-t40-mainline.dts:402).
+	 * The EVB base claims GPIO3 PD4 instead (rk3566-evb1-ddr4-v10.dtsi:454-455, :484-485
+	 * on 6.6/6.12; :453-454, :483-484 on 6.1), and on the T40 GPIO3 PD4 is FPGA-DONE
+	 * (gpio 124, models/t40/README.md GPIO table; dev_tbxx.c's table 0x7c "FPGA-DONE").
+	 * The base spells the property `WIFI,host_wake_irq` on 6.1 and `WIFI,host_wake-gpios`
+	 * on 6.6/6.12, so BOTH are set here (an unread spelling is harmless), and the pinctrl
+	 * group it references is re-pointed below; with only the 6.1 spelling overridden,
+	 * 6.6/6.12 kept the EVB's `WIFI,host_wake-gpios = <&gpio3 RK_PD4>`, bcmdhd requested
+	 * gpio 124 as "WIFI,host_wake" first, and drv_gpio's probe then failed with
+	 * "gpio request fail 124 FPGA-DONE!" -- no /sys/class/novagpios at all, so
+	 * nova-modules.service's LED-SWITCH check, nova-source-select (which writes
+	 * LED-SWITCH/value) and the player all failed (6.12.69 libmali, 2YHA23621N3A10043499,
+	 * 2026-09-13). */
+	WIFI,host_wake_irq   = <&gpio2 RK_PB7 GPIO_ACTIVE_HIGH>;   /* 0x120 0x0f 0x00 */
+	WIFI,host_wake-gpios = <&gpio2 RK_PB7 GPIO_ACTIVE_HIGH>;   /* same pin, 6.6/6.12 spelling */
+	/* The stock node (reference:5021-5030) has NO power-enable GPIO: the AP6212 is powered
+	 * without one. The EVB base gives it GPIO3 PD5 (rk3568-evb.dtsi:345), which on the T40
+	 * is the FPGA PHY reset (fpga_phy reset_gpio <0x78 0x1d>, reference:5188): the rfkill
+	 * driver claimed it first ("wifi turn on power [GPIO125-1]") and fpga_phy's probe
+	 * failed with EBUSY, no /sys/class/fpga_phy, nova-led-link failed (6.1 BSP, 2026-09-12).
+	 *
+	 * BOTH SPELLINGS are deleted because the vendor renamed the property between BSP lines and
+	 * deleting only one silently leaves the other in place. rk-6.1-rkr6.1 spells it the old way,
+	 * `WIFI,poweren_gpio`; develop-6.6 and develop-6.12 spell it `WIFI,poweren-gpios` (the
+	 * modern GPIO binding, and they add `WIFI,host_wake-gpios` beside it the same way). Deleting
+	 * only the 6.1 spelling is what left 6.6 with `WIFI,poweren-gpios = <&gpio3 RK_PD5 0>` in the
+	 * built DTB and reproduced the identical failure there: "====nova fpga phy is start!!!"
+	 * then "fpga_phy: probe of fpga_phy failed with error -16", no /sys/class/fpga_phy,
+	 * nova-led-link and nova-source-select failed, dark wall (6.6.89 BSP, 2026-09-13).
+	 * A /delete-property/ for a property the tree does not have is a no-op, so both are safe on
+	 * every line. */
+	/delete-property/ WIFI,poweren_gpio;
+	/delete-property/ WIFI,poweren-gpios;
+};
+
+/* The pinctrl group wireless-wlan's pinctrl-0 names on every BSP line
+ * (rk3566-evb1-ddr4-v10.dtsi `wifi_host_wake_irq: wifi-host-wake-irq`, GPIO3 PD4 pull-down):
+ * moved to the T40's host-wake pin, gpio2 PB7, same pull (stock pinctrl-0 = <0x121>,
+ * diff:4175; mainline rk3566-t40-mainline.dts:402 `<2 RK_PB7 RK_FUNC_GPIO &pcfg_pull_down>`). */
+&wifi_host_wake_irq {
+	rockchip,pins = <2 RK_PB7 RK_FUNC_GPIO &pcfg_pull_down>;
+};
+
+&wireless_bluetooth {
+	BT,reset_gpio    = <&gpio3 RK_PA0 GPIO_ACTIVE_HIGH>;     /* 0x78 0x00 0x00 */
+	BT,wake_gpio     = <&gpio2 RK_PC1 GPIO_ACTIVE_HIGH>;     /* 0x120 0x11 0x00 */
+	BT,wake_host_irq = <&gpio2 RK_PC0 GPIO_ACTIVE_HIGH>;     /* 0x120 0x10 0x00 */
+	uart_rts_gpios   = <&gpio2 RK_PB5 GPIO_ACTIVE_LOW>;      /* 0x120 0x0d 0x01 */
+	status = "disabled";
+};
+
+/*
+ * ===========================================================================
+ * eDP (edp@fe0c0000 + edp-phy@fdcb0000): the EVB1 base this DTS includes enables
+ * the analogix eDP controller for its panel, with a hot-plug GPIO
+ * (rk3566-evb1-ddr4-v10.dtsi:204-211, `hpd-gpios = <&gpio4 RK_PC4 ...>`, both
+ * `status = "okay"`). The T40 has no eDP and the stock tree DISABLES all of it:
+ * edp@fe0c0000 reference:2467, both of its VP input endpoints reference:2483/2490,
+ * edp-phy@fdcb0000 reference:895, route-edp reference:290.
+ *
+ * Measured on 2YHA23621N3A10043488 over the USB gadget console (2026-09-12, the
+ * 6.1 BSP first boot on silicon): with the EVB's eDP left enabled the DRM master
+ * bound fe040000.vop at 3.241 s and never bound fe0a0000.hdmi (stock prints it
+ * 6 ms later); the deferred-probe worker on CPU 2 stopped taking timer ticks and
+ * the RCU stall detector fired at 63 s -- the kernel alive, root never mounted,
+ * no USB gadget, nothing on the wall. The `analogix-hpd` GPIO IRQ and the
+ * fe0c0000.edp interrupt in that stall's table are this node.
+ * ===========================================================================
+ */
+&edp {
+	status = "disabled";            /* reference:2467 */
+};
+
+&edp_phy {
+	status = "disabled";            /* reference:895 */
+};
+
+&edp_in_vp0 {
+	status = "disabled";            /* reference:2483 */
+};
+
+&edp_in_vp1 {
+	status = "disabled";            /* reference:2490 */
+};
+
+&route_edp {
+	status = "disabled";            /* reference:290 */
+};
+
+/*
+ * ===========================================================================
+ * CPU OPPs (cpu0-opp-table, shared by cpu@0..3): the stock T40 tree offers the
+ * A55 cluster exactly two points, 816 MHz and 1608 MHz. Its cpu0-opp-table
+ * (reference:189-251) carries opp-408000000 / opp-600000000 / opp-1104000000
+ * with status = "disabled" (:214, :221, :236), opp-816000000 and
+ * opp-1608000000 with status = "okay" (:229, :243), and has no opp-1416000000
+ * or opp-1800000000 node at all. That is the BOARD's doing, not the SoC dtsi's:
+ * the EVB1 dtb built from the same 4.19 series carries both deleted nodes and
+ * no status on any CPU OPP (t40_vs_evb1_419.diff:328-351 -- the EVB1 side has
+ * opp-1416000000 <925000> and opp-1800000000 <1050000>, the T40 side only
+ * adds the status lines). The same hunk set adds a cpu@0 `power-model`
+ * (diff:352-361); it is not reproduced because nothing in 6.12 reads a CPU
+ * simple-power-model (rockchip_ipa_power_model_init()'s only callers are
+ * mali400 and rknpu, drivers/soc/rockchip/rockchip_ipa.c:55). The live stock unit agrees: .38 (4.19.193-ab943)
+ * scaling_available_frequencies = "816000 1608000", cpuinfo_max_freq 1608000.
+ *
+ * The 6.12 base (rk356x.dtsi:162-262, opp-table-0) lists all seven, so NovaOS
+ * 1.4.5 ran the cluster up to 1800 MHz: on the 1.4.5 canary T40 (2026-09-23)
+ * /sys/kernel/debug/opp/opp_summary put 1800 MHz at 1100000 uV (this part's L1
+ * bin), time_in_state showed the governor using 1416/1608/1800, and vdd_cpu
+ * read 1.05-1.10 V -- a frequency and voltage the vendor never ran on this
+ * fanless board. This restores the stock set; the OPP core skips a disabled
+ * child (drivers/opp/of.c:1039 for_each_available_child_of_node).
+ *
+ * The VOLTAGES stay the 6.12 SoC dtsi's (816 MHz 850 mV; 1608 MHz binned
+ * L0..L3 1.10/1.05/1.025/1.00 V by rockchip,pvtm-voltage-sel) and so does
+ * rockchip,supported-hw: those are SoC-dtsi content that Rockchip revised
+ * after the 4.19 series (whose flat 825 mV / 1.0 V the EVB1 dtb shares with
+ * T40, i.e. not a board choice), and the only parts supported-hw removes 1608
+ * from are the M/J grades (opp-supported-hw 0xf9 vs rockchip_get_soc_info()
+ * bin 1/2, drivers/soc/rockchip/rockchip_opp_select.c:1326-1376); the T40's
+ * commercial RK3566 is bin 0. The stock unit then PINS the cluster at 1608 MHz
+ * from userspace (init.rk30board.rc:231 scaling_min_freq 1608000).
+ *
+ * NovaOS does NOT pin it (2026-09-26): the pin kept all four cores at 1608 MHz
+ * and 1.00-1.05 V around the clock -- 99.98 % of time_in_state on the idle
+ * bench units, services/system/nova-tune-dvfs.service has the numbers -- and
+ * schedutil now chooses. That changes what the table should offer, so two
+ * points the stock board left out are back, both inside the 1608 MHz ceiling
+ * and at LOWER voltage than the 1608 MHz point the stock unit ran all day:
+ *   - opp-1104000000 (reference:236 disables it): 850 mV on every bench unit
+ *     (pvtm bin L1 on .68, L3 on .140/.174; rk356x.dtsi opp-microvolt-L1..L3,
+ *     900 mV only on an L0 part), the SAME voltage as 816 MHz. It is the floor
+ *     schedutil idles on: the kernel's Energy Model marks 408/600/816 MHz
+ *     "inefficient" because they share that voltage ("cpu cpu0: EM: OPP:816000
+ *     is inefficient" on every 1.4.5 boot), and the upstream governors skip
+ *     inefficient points (CPUFREQ_RELATION_E). With only 816/1608 offered,
+ *     every step up would have been the full jump to 1.00-1.05 V. Measured on .68 (2026-09-26, pin lifted at runtime): schedutil,
+ *     ondemand and conservative each sat at 1104 MHz 99-100 % of an idle 20 s.
+ *   - opp-1416000000 (absent from reference:189-251): 975 mV on L1, 925 mV on
+ *     L3 (/sys/kernel/debug/opp/opp_summary on the three bench units; 925-1025
+ *     mV across L3..L0, always below that bin's 1608 MHz point), the
+ *     middle step for moderate load; the 6.12 SoC dtsi's own entry, voltages
+ *     and supported-hw untouched.
+ * 408/600 MHz stay disabled: same 850 mV as 1104, so the Energy Model and the
+ * governor would never pick them. 1800 MHz (1.05-1.10 V) stays out: above the
+ * fastest point the vendor ever ran this fanless board at, and nova-tune-dvfs
+ * caps policy0 at 1608 MHz for boot partitions still carrying it.
+ * ===========================================================================
+ */
+&cpu0_opp_table {
+	opp-408000000 {
+		status = "disabled";        /* reference:214 */
+	};
+	opp-600000000 {
+		status = "disabled";        /* reference:221 */
+	};
+	opp-816000000 {
+		status = "okay";            /* reference:229 */
+	};
+	opp-1104000000 {
+		status = "okay";            /* reference:236 disables it; the idle floor, see above */
+	};
+	/* opp-1416000000: the 6.12 SoC dtsi's node, kept (absent from reference:189-251) */
+	opp-1608000000 {
+		status = "okay";            /* reference:243 */
+	};
+	/delete-node/ opp-1800000000;    /* absent from reference:189-251 */
+};
+
+/*
+ * ===========================================================================
+ * GPU OPPs (gpu@fde60000, operating-points-v2): the stock T40 tree runs the
+ * Mali-G52 at exactly two points, 400 MHz and 600 MHz, both at 825 mV
+ * (reference:1564-1580, opp-table2: opp-400000000 :1571-1574 opp-microvolt
+ * 0xc96a8; opp-600000000 :1576-1579), with nvmem leakage/pvtm/mbist-vmin and
+ * no supported-hw filtering.
+ *
+ * The vendor 6.1 table (rk356x.dtsi:315-372, opp-table-1) lists 200..800 MHz,
+ * declares `rockchip,supported-hw`, and has every per-OPP `opp-supported-hw`
+ * commented out. rockchip_set_opp_supported_hw() (drivers/soc/rockchip/
+ * rockchip_opp_select.c:1462-1490) then sets supported_hw = {BIT(version),
+ * BIT(speed)} from the OTP, and the OPP core rejects every OPP without the
+ * property: measured on 2YHA23621N3A10043488 (6.1 BSP, 2026-09-12) "soc
+ * version=0, speed=2", six times "_opp_is_supported: Invalid opp-supported-hw
+ * property (-22)", "no supported OPPs", "Continuing without devfreq" -- the
+ * GPU left at whatever clock the loader set, no DVFS. Stock's table has no
+ * such filter, so it is dropped here, and the OPP set and voltages are stock's.
+ *
+ * 6.6.89 and 6.12.69 UNCOMMENT the per-OPP `opp-supported-hw` (rk356x.dtsi:341,
+ * 347, 353, 359, 369, 379 on 6.6; :384..422 on 6.12), which inverts the fix:
+ * with `rockchip,supported-hw` deleted, rockchip_set_opp_supported_hw() returns
+ * early (rockchip_opp_select.c:1468) and opp_table->supported_hw stays NULL, so
+ * _opp_is_supported() rejects any OPP that still declares opp-supported-hw
+ * (drivers/opp/of.c:532-544 on 6.6, :571-580 on 6.12) -- every one of them.
+ * Measured on 2YHA23621N3A10043488 (6.6.89, 2026-09-13, dmesg-66-its-fixed.txt:
+ * 2529-2550): "no supported OPPs", "failed to add opp table", "No OPPs found in
+ * device tree! Scaling timeouts using 100000 kHz", "Continuing without devfreq"
+ * -- and NOT the 6.1 spelling "Invalid opp-supported-hw property (-22)", which
+ * is how the two branches are told apart. That leaves the Mali with no DVFS AND
+ * removes it as a thermal cooling device (rk356x.dtsi:1277 #cooling-cells,
+ * mapped :3307-3311), so the SoC zone loses one of its two throttle levers on a
+ * 24/7 unit. Deleting the per-OPP property as well is a no-op on 6.1, where it
+ * is already commented out, and restores DVFS on 6.6/6.12.
+ * ===========================================================================
+ */
+&gpu_opp_table {
+	/delete-property/ rockchip,supported-hw;    /* reference:1564-1569 declares none */
+	/delete-node/ opp-200000000;
+	/delete-node/ opp-300000000;
+	/delete-node/ opp-700000000;
+	/delete-node/ opp-800000000;
+	opp-400000000 {
+		opp-microvolt = <825000 825000 1000000>;    /* reference:1573 */
+		/delete-property/ opp-supported-hw;         /* live on 6.6/6.12, see above */
+	};
+	opp-600000000 {
+		opp-microvolt = <825000 825000 1000000>;    /* reference:1578 */
+		/delete-property/ opp-supported-hw;         /* live on 6.6/6.12, see above */
+		/delete-property/ opp-microvolt-L0;
+		/delete-property/ opp-microvolt-L1;
+		/delete-property/ opp-microvolt-L2;
+		/delete-property/ opp-microvolt-L3;
+	};
+};
+
+/*
+ * ===========================================================================
+ * Thermal: the two soc-thermal values the stock T40 changed from the EVB (diff:5402, :5432),
+ * which this port had not carried.
+ *
+ * - sustainable-power 1475 mW (stock reference:433 <0x5c3>; the EVB and the 6.12 rk356x.dtsi:3313
+ *   have 905). power_allocator's PID controller works towards it between the switch-on and the
+ *   target trip; the 1.4.5 units ran with 905 (/sys/class/thermal/thermal_zone0/sustainable_power).
+ * - trip-point-0 ("threshold", the switch-on) at 70 C (stock reference:440 <0x11170>; the EVB and
+ *   rk356x.dtsi:3319 have 75 C). The target trip (85 C, reference:447) and soc-crit (115 C,
+ *   reference:454) already match.
+ *
+ * gpu-thermal stays the sensor-only zone it is on stock (reference:477-482 has no trips at all;
+ * the 6.12 zone adds only a critical trip). power_allocator binds there as the default governor
+ * but has no passive trip to regulate, so it has no use for a sustainable power:
+ * kernel/patches/0044 stops it asking for one.
+ *
+ * The GPU's power model is the base's gpu_power_model (rk356x.dtsi:1324-1332:
+ * simple-power-model, static-coefficient 100000, dynamic-coefficient 953,
+ * ts <-108890 63610 -1355 20>, leakage-range <5 15>, ls <-24002 22823 0>, thermal-zone
+ * "gpu-thermal"), identical to stock's (reference:1552-1561), so nothing is added here.
+ * kernel/patches/0042 makes the 6.12 kbase use it, as the 4.19 kbase did; before that the
+ * GPU's IPA model ran with every coefficient zero.
+ * ===========================================================================
+ */
+&soc_thermal {
+	sustainable-power = <1475>;     /* reference:433 <0x5c3> */
+};
+
+&threshold {
+	temperature = <70000>;          /* reference:440 <0x11170> */
+};
+
+/*
+ * The GPU's delayed power-off. mali_kbase_config_rk.c:141-144 (6.12 bifrost) defaults
+ * delay_ms to 200 and logs "power-off-delay-ms not available." at warning level when the
+ * property is absent; stock has no property either (reference:1536-1562), so stock and 1.4.5
+ * both run with 200 ms. Stating the value the driver already uses keeps the behaviour and
+ * makes it a declared setting (Rockchip's own rk3399.dtsi:2361 writes the same 200).
+ */
+&gpu {
+	power-off-delay-ms = <200>;
+};
+
+/*
+ * ===========================================================================
+ * VOP2 window assignment, written down. With no rockchip,plane-mask the driver warns
+ * "all windows should be assigned ... current plane mask: [0x0]" + "use default plane mask"
+ * (rockchip_drm_vop2.c:19380-19388, :20071-20073) and applies its RK3568 default for the two
+ * active video ports; the 1.4.5 units log exactly (vop2_bind, info):
+ *   vp0 assign plane mask: Cluster0 | Esmart0 | Smart0[0x15], primary plane phy id: Smart0[4]
+ *   vp1 assign plane mask: Cluster1 | Esmart1 | Smart1[0x2a], primary plane phy id: Smart1[5]
+ * These two nodes state that same assignment, so every window has the same video port and the
+ * same primary plane as before; vop2_plane_mask_check() (:19303-19397) accepts it (all six
+ * windows, each once, each on a VP it can attach to) and narrows possible_vp_mask to it, which
+ * with disable-win-move (rk3568-linux.dtsi:68-70) is already what each plane advertises
+ * (:18978-18990). The player keeps its planes: Cluster0-win0 on video_port0. Stock has no
+ * plane mask either (its Android composer assigns windows itself).
+ * ===========================================================================
+ */
+#include <dt-bindings/display/rockchip_vop.h>    /* ROCKCHIP_VOP2_* window ids */
+
+&vp0 {
+	rockchip,plane-mask = <(1 << ROCKCHIP_VOP2_CLUSTER0 | 1 << ROCKCHIP_VOP2_ESMART0 |
+				1 << ROCKCHIP_VOP2_SMART0)>;
+	rockchip,primary-plane = <ROCKCHIP_VOP2_SMART0>;
+};
+
+&vp1 {
+	rockchip,plane-mask = <(1 << ROCKCHIP_VOP2_CLUSTER1 | 1 << ROCKCHIP_VOP2_ESMART1 |
+				1 << ROCKCHIP_VOP2_SMART1)>;
+	rockchip,primary-plane = <ROCKCHIP_VOP2_SMART1>;
+};
+
+/*
+ * ===========================================================================
+ * GSV1011 reset (gsv1011@58 reset-gpio = GPIO3 PD0, active low, reference:3216):
+ * no kernel driver consumes that property -- the userspace GSV service owns the
+ * chip over /dev/i2c-2 -- so nothing in the 6.1 tree drives the line and the
+ * chip stays in reset: measured on the 6.1 BSP (2026-09-12) GPIO3-D0 was an
+ * undriven input reading 0, i2cdetect saw nothing at 0x58, gsv-video reported
+ * "GSV2K11 IC on bus 2 does not respond", source selection timed out and the
+ * player never started. Released from sysfs (0 then 1) the chip answers a
+ * quick-write probe (i2cdetect -q: 0x58; it NAKs read probes, so a plain
+ * i2cdetect -r still shows nothing) and a restarted gsv-video drives it
+ * ("Rx HPA enabled"), after which source selection completes on try 1.
+ * The mainline DTS releases it with this same hog
+ * (models/t40/dts/rk3566-t40-mainline.dts:222-231).
+ * ===========================================================================
+ */
+&gpio3 {
+	gsv-reset-release {
+		gpio-hog;
+		gpios = <RK_PD0 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "gsv-reset-release";
+	};
+};
+
+/*
+ * pwm@fe6e0030 (pwm7): the EVB enables it as its IR remote receiver
+ * (rk3568-evb.dtsi:1593, rockchip,remotectl-pwm); the T40 has none and the stock
+ * tree disables it (reference:3576). Left enabled it claims GPIO0-C6, the FAN_CTRL
+ * line of the vendor gpio list, and drv_gpio's request warns
+ * "pin 22 already requested by fe6e0030.pwm" (6.1 BSP, 2026-09-12).
+ */
+&pwm7 {
+	status = "disabled";            /* reference:3576 */
+};
+
+/*
+ * ===========================================================================
+ * pwm4 (fe6e0000, GPIO0-C3) and pwm5 (fe6e0010, GPIO0-C4) + the two EVB backlights that
+ * drive them: DISABLED. Those two pads are the T40's FRONT PANEL LEDs, driven as plain
+ * GPIOs, and they are the one place the vendor's own tree contradicts itself.
+ *
+ * What the pads are. `gpio_gpios` above -- the T40's own addition, present in no EVB
+ * (diff:1130-1131, reference:5082-5099) -- declares GPIO0-C3 and GPIO0-C4 as `mode =
+ * "output"`, `default-state = "on"`. They are LED-SYS (id 19) and LED-CLOUD (id 20) in the
+ * canonical GPIO table reconstructed from the stock `dev_tbxx.ko` .data
+ * (kernel/modules/t40/dev_tbxx.c g_nova_platform_data, models/t40/README.md:72-73), and the
+ * helpers take them by number from product.ini (`led_sys=19`, `led_cloud=20`, README:84-86).
+ * `nova-sys-heartbeat` toggles LED-SYS twice a second; the cloud agent holds LED-CLOUD.
+ *
+ * What was claiming them. pwm4_pins / pwm5_pins are <0 RK_PC3 1> and <0 RK_PC4 1>
+ * (rk3568-pinctrl.dtsi:1771-1787; identical in stock, reference:4356-4372), and the EVB base
+ * this DTS includes enables both controllers (rk3568-evb.dtsi:1562-1568) for its two panel
+ * backlights, `backlight`->pwm4 and `backlight1`->pwm5 (rk3568-evb.dtsi:64-66, :104-106).
+ * The T40's vendor delta never removed them -- t40_vs_evb1_419.diff touches the pair only
+ * through phandle renumbering (diff:783-785, :860-862) -- so the shipped stock DT has
+ * pwm@fe6e0000 and pwm@fe6e0010 "okay" (reference:3531-3553) with both backlight nodes live
+ * (reference:4818-4832) on top of its own GPIO claim.
+ *
+ * The backlights have no panel here. Their only consumers are dsi0_panel and dsi1_panel
+ * (rk3568-evb.dtsi:396, :731), inside DSI hosts that are off: dsi0 is the vendor's
+ * `status = "diabled"` above, dsi1 is disabled in the base (rk3568-evb.dtsi:724-725). So the
+ * nodes exist purely to drive the two LED pads with a stale 25 us panel waveform.
+ *
+ * It is not cosmetic. On the 6.12.69 fleet boot
+ * (device-artifacts/T40/2YHA23621N3A10043499/nova-os/uart-612-fixes-20260913/
+ * uart-6.12.69-libmali-47627443-net-parity.log):
+ *   - pwm-backlight applies `default-brightness-level` at probe, and rockchip_pwm_apply
+ *     (pwm-rockchip.c:948, `.apply` at :2315) selects the node's "active" pinctrl state
+ *     (`pinctrl_select_state(pc->pinctrl, pc->active_state)` at :983 and :995), so pwm4/pwm5
+ *     take the mux first;
+ *   - at 6.26 s drv_gpio's `gpio_init` requests the nova_gpios lines and each one hits
+ *     WARN(1, "pin %u already requested by %s; switch mux %d to GPIO")
+ *     (pinctrl-rockchip.c:5326, one-shot per pin via the static bitmap at :5319/:5324) --
+ *     log:952-953 (pin 19) and :1010-1011 (pin 20), call trace
+ *     `gpio_init+0x140/0x3a0 [drv_gpio]` (log:982, :1040), the two WARNs of every boot;
+ *   - at 12.2 s systemd-backlight runs for `backlight:backlight` and `backlight:backlight1`
+ *     (log:1170-1179) and writes the saved brightness back, which re-enters
+ *     rockchip_pwm_apply and re-selects the PWM mux -- taking the two front LEDs away from
+ *     the GPIO driver AFTER it claimed them, on every boot.
+ * Disabling the backlights alone would leave pwm-backlight deferring forever, so both ends
+ * go. Nothing else in this tree references pwm4/pwm5. The T40's fan is NOT here: it is
+ * FAN_CTRL on GPIO0-C6 as a plain GPIO (README:75), and pwm7 is disabled above -- do not
+ * carry the TU15/TU20 Pro "pwm4 is the fan" reading onto this board.
+ * ===========================================================================
+ */
+&pwm4 {
+	status = "disabled";
+};
+
+&pwm5 {
+	status = "disabled";
+};
+
+&backlight {
+	status = "disabled";
+};
+
+&backlight1 {
+	status = "disabled";
+};
+
+/*
+ * ===========================================================================
+ * SDIO Wi-Fi power sequence (sdio-pwrseq, mmc-pwrseq-simple): the T40's
+ * WL_REG_ON is GPIO2 PB4, active low (reference:5010-5018 reset-gpios
+ * <0x120 0x0c 0x01>; pinctrl wifi-enable-h reference:4720-4722 pins
+ * <2 12 GPIO>). The EVB base puts it on GPIO3 PD5 (rk3568-evb.dtsi:338 and the
+ * wifi_enable_h group :1537), which on the T40 is the FPGA PHY reset line
+ * (fpga_phy reset_gpio, reference:5188): mmc-pwrseq-simple held it as "reset"
+ * active-low and fpga_phy's probe failed with EBUSY (6.1 BSP, 2026-09-12).
+ * The mainline DTS carries the same stock pin (rk3566-t40-mainline.dts:78-86).
+ * ===========================================================================
+ */
+&sdio_pwrseq {
+	reset-gpios = <&gpio2 RK_PB4 GPIO_ACTIVE_LOW>;     /* reference:5017 */
+};
+
+&wifi_enable_h {
+	rockchip,pins = <2 RK_PB4 RK_FUNC_GPIO &pcfg_pull_none>;   /* reference:4721 */
+};
+
+/*
+ * ===========================================================================
+ * SFC (sfc@fe300000): "okay" on stock with NO child device (reference:2810-2820; the T40 even
+ * drops the EVB's `spi4` alias to it, diff:204). The 6.x EVB base hangs a `flash@0`
+ * spi-nand under it (rk3568-evb.dtsi:1741-1751 on 6.12, :1765-1775 on 6.6, :1764-1774 on
+ * 6.1) for the EVB's SPI NAND, which the T40 does not populate: every BSP boot logged
+ * "spi-nand spi4.0: unknown raw ID 0000000000" and "probe with driver spi-nand failed with
+ * error -95" (2YHA23621N3A10043499, 6.12.69, 2026-09-14). The controller stays "okay" like
+ * stock; only the phantom flash goes. The #address-cells/#size-cells the rk356x base gives
+ * the node (rk356x.dtsi:2477-2488 on 6.12) stay although stock has neither
+ * (reference:2810-2820): on 6.x "rockchip,sfc" is an SPI controller
+ * (drivers/spi/spi-rockchip-sfc.c:268 spi_controller) and the node is spi@fe300000, so the
+ * cells are that binding (dtc's spi_bus_bridge check fails without them), not an EVB
+ * leftover -- the stock kernel had no SFC driver at all (reference stock.config carries no
+ * SFC symbol) and named the node sfc@fe300000.
+ * ===========================================================================
+ */
+&sfc {
+	/delete-node/ flash@0;
+};
+
+/*
+ * ===========================================================================
+ * Audio cards. Stock's rk809-sound is a plain simple-audio-card, i2s1 -> RK809 codec
+ * (reference:4895-4911: status "okay", compatible "simple-audio-card", format "i2s", name
+ * "rockchip,rk809-codec", mclk-fs 0x100, cpu sound-dai <0xc3> = i2s@fe410000 (:2961),
+ * codec sound-dai <0x117> = pmic@20/codec (:1250-1251)), with no headphone-detect GPIO.
+ * The 6.x EVB base declares the same card as Rockchip's "rockchip,multicodecs-card" with an
+ * hp-det GPIO and pinctrl (rk3568-evb.dtsi:210-221, same on 6.1/6.6/6.12); that driver
+ * logged "rk-multicodecs rk809-sound: Has no ADC channel" and "ASoC: Property
+ * 'rockchip,audio-routing' does not exist or its length is not even" on every BSP boot
+ * (2YHA23621N3A10043499, 6.12.69, 2026-09-14). Rewritten to stock's shape; the multicodecs
+ * properties are deleted rather than left dangling. The codec node on 6.x declares
+ * #sound-dai-cells = <1> (rk3568-evb.dtsi:1331) because rk817_codec.c:1355-1376 registers
+ * two DAIs, "rk817-hifi" first; stock's <0> (reference:1250) names its one DAI, so
+ * <&rk809_codec 0> is the same DAI.
+ *
+ * spdif-sound and its spdif-out sink are "disabled" on stock (reference:4912, :4926); the
+ * base enables both (rk3568-evb.dtsi:223-233, :236-240), and with spdif_8ch's pin group
+ * un-claimable (GPIO3-C5 is gmac1's MDIO -- see &spdif_8ch above, now disabled outright)
+ * the card sat in "platform spdif-sound: deferred probe pending: asoc-simple-card: parse
+ * error" forever. spdif-sound is unlabelled in the base, so it is addressed by path.
+ * ===========================================================================
+ */
+&rk809_sound {
+	compatible = "simple-audio-card";                       /* reference:4896 */
+	simple-audio-card,format = "i2s";                       /* reference:4897 */
+	simple-audio-card,name = "rockchip,rk809-codec";        /* reference:4898 */
+	simple-audio-card,mclk-fs = <256>;                      /* reference:4899 0x100 */
+	/delete-property/ rockchip,card-name;
+	/delete-property/ hp-det-gpio;
+	/delete-property/ rockchip,format;
+	/delete-property/ rockchip,mclk-fs;
+	/delete-property/ rockchip,cpu;
+	/delete-property/ rockchip,codec;
+	/delete-property/ pinctrl-names;
+	/delete-property/ pinctrl-0;
+	status = "okay";                                        /* reference:4895 */
+
+	simple-audio-card,cpu {
+		sound-dai = <&i2s1_8ch>;                            /* reference:4903 -> :2961 */
+	};
+
+	simple-audio-card,codec {
+		sound-dai = <&rk809_codec 0>;                       /* reference:4907 -> :1250 */
+	};
+};
+
+&{/spdif-sound} {
+	status = "disabled";            /* reference:4912 */
+};
+
+&spdif_out {
+	status = "disabled";            /* reference:4926 */
+};
+
+/*
+ * ===========================================================================
+ * RK809 PMIC: no battery, no charger. The T40 runs from its DC input; stock's pmic@20 has no
+ * battery or charger child (reference:968-1340: pwrkey, pinctrl_rk8xx, regulators, codec).
+ *
+ * The BSP rk808 MFD still registers both cells for an rk809 (6.12 BSP drivers/mfd/rk808.c:277-
+ * 281, rk817s[]: "rk817-battery" of_compatible "rk817,battery", "rk817-charger" of_compatible
+ * "rk817,charger"; RK809_ID takes rk817s at :2123-2130). With no child of that compatible,
+ * mfd_add_device() creates the device anyway and warns "rk817-battery: Failed to locate of_node
+ * [id: -1]" (mfd-core.c:210-213), and CONFIG_BATTERY_RK817=y / CONFIG_CHARGER_RK817=y then probe
+ * it and fail -ENODEV with "Failed to find matching dt id" at KERN_ERR (rk817_battery.c:3368,
+ * rk817_charger.c:1559) -- four lines on every 1.4.5 boot, the same four the stock kernel's
+ * configuration produced (reference stock.config:2415-2416 builds both drivers too).
+ *
+ * A child of the cell's compatible with status "disabled" is the MFD core's own way to say the
+ * function is absent: mfd_add_device() skips it and returns 0 without creating a device
+ * ("Skip 'disabled' devices" ... "Ignore 'disabled' devices error free", mfd-core.c:184-208).
+ * Nothing that probed before stops probing: neither driver ever bound on this board. Node names
+ * as in the vendor binding (Documentation/devicetree/bindings/mfd/rk817.txt:321, :340).
+ * ===========================================================================
+ */
+&rk809 {
+	battery {
+		compatible = "rk817,battery";
+		status = "disabled";
+	};
+
+	charger {
+		compatible = "rk817,charger";
+		status = "disabled";
+	};
+
+	/*
+	 * The RK809's own RTC stays OFF; the board's clock is the battery-backed pt7c4337
+	 * (rtc_driver.ko, "nova,rtc"), which every consumer reaches as /dev/rtc0
+	 * (kernel/patches/nova-os.config, "RTC"). This board's own kernel does not build rtc-rk808
+	 * at all. The shared nova-arm64 kernel builds it in, for the RK3328 boards whose RK805 RTC
+	 * is their only clock (capability rtc-rk808), and the BSP driver returns before it
+	 * registers anything when the PMIC's `rtc` child is disabled (6.12 BSP
+	 * drivers/rtc/rtc-rk808.c rk808_rtc_probe: of_get_child_by_name(parent, "rtc") +
+	 * of_device_is_available, "device is disabled"): no rtc device, no rtc number taken, so the
+	 * pt7c4337 module still registers as rtc0 and hctosys never reads the PMIC. The rk817-rtc
+	 * cell has no of_compatible, so the MFD core creates its platform device either way (unlike
+	 * the battery/charger above); only the driver's own check stops it
+	 * (docs/KERNEL_CONSOLIDATION.md Phase 3).
+	 */
+	rtc {
+		status = "disabled";
+	};
+};
+
+/*
+ * ===========================================================================
+ * Boot-log lines this tree answers outside the DT. Each was investigated on the 1.4.5 bench
+ * units (kernel #3, 2026-09-26) and fixed where it is printed; crates/nova-os/docs/
+ * BOOT_WARNINGS.md has the per-line table with the evidence. The DT-side fixes are at their
+ * nodes above (&soc_thermal/&threshold, &gpu power-off-delay-ms, &vp0/&vp1, the UART `dmas`).
+ *
+ * - "dwmmc_rockchip fe2c0000.mmc: No normal/idle pinctrl state": "normal" and "idle" are OPTIONAL
+ *   states dw_mmc uses to idle an SD slot's pads (dw_mmc.c:1544-1599, :3522-3535 on 6.12).
+ *   fe2c0000.mmc is the non-removable SDIO Wi-Fi host, stock's dwmmc@fe2c0000 has
+ *   pinctrl-names = "default" only (reference:2803-2804), and there is no pad state to invent.
+ *   kernel/patches/0048 makes naming neither state silent (naming one of the pair still warns).
+ * - "gpio gpiochip0..4: Static allocation of GPIO base is deprecated": required. gpio-rockchip.c
+ *   gives each bank the fixed base bank*32 whenever CONFIG_GPIO_SYSFS=y, and that numbering is the
+ *   ABI every T40 GPIO user speaks: dev_tbxx's table and drv_gpio's nova_gpio_request(n_id)
+ *   (kernel/modules/t40/dev_tbxx.c:65-75, drv_gpio.c:408), product.ini led_sys=19/led_cloud=20,
+ *   nova_fpga_load's FPGA_GPIO_* (:70-73), and the stock 4.19 unit's /sys/kernel/debug/gpio
+ *   ("gpiochip0: GPIOs 0-31", LED-SYS at gpio-19; SN 24819A000000026, 2026-09-23). The notice
+ *   is information: kernel/patches/0051 prints it at info.
+ * - mpp: "shared_niu_a/_h is not found!" + "rkvdec2_init: No niu aclk/hclk reset resource define"
+ *   are mpp_common.c:665 and mpp_rkvdec2.c:1299-1304 asking for optional "niu_a"/"niu_h" resets
+ *   that neither stock's rkvdec@fdf80200 (reset-names video_a/h/cabac/core/hevc_cabac,
+ *   reference:1846) nor the 6.12 rk356x.dtsi names; a NULL reset is skipped
+ *   (mpp_common.h:759-773) and all six MPP clients register with their hardware IDs read back.
+ *   kernel/patches/0052: debug lines. "mpp_rkvenc: Failed to get leakage": rkvenc-opp-table
+ *   carries ONE nvmem cell, "pvtm" (stock reference:1799; rk356x.dtsi:1534), and the bin is
+ *   selected from it; kernel/patches/0046 stops rockchip_get_leakage_v1() calling an absent cell
+ *   a failure. (bus-npu, the other table of that kind, is disabled with the NPU, &bus_npu.)
+ * - "OF: reserved mem: failed to reserve memory for node 'drm-logo@0' / 'drm-cubic-lut@0'":
+ *   zero-size placeholders (rk356x.dtsi:480-488; stock reference:381-390, the same) that the
+ *   Rockchip U-Boot fills in only when it has drawn a boot logo (rockchip_display_fixup()). They
+ *   stay: deleting them would send that U-Boot down its rockchip,fb-logo fallback, which writes
+ *   into a node that does not exist. kernel/patches/0040: a zero-size region is a debug line.
+ * - "[drm] failed to init overlay plane Cluster0-win1" (and Cluster1-win1): vop2 declines a
+ *   Cluster sub-window unless the vop node has support-multi-area (rockchip_drm_vop2.c:
+ *   18184-18186, -EACCES). Stock sets it (reference:2084) for Android's composer; the vendor's
+ *   Linux flavour this DTS includes does not, and sets disable-win-move instead
+ *   (rk3568-linux.dtsi:68-70). Adding it would register more overlay planes under the player's
+ *   plane selection, which the one composited 1920x1080 plane does not need. Kept as the Linux
+ *   flavour; kernel/patches/0041 logs a window declined by configuration at debug level.
+ * - "[drm:vop2_plane_atomic_check] *ERROR* Cluster0-win0 is invisible(src 1920x1080 dst
+ *   1920x1080)" at ~15 s: the player's AFBC qualification, a TEST_ONLY commit of Cluster0-win0
+ *   (Scoreboards.com display-engine-gles/src/kms_atomic.rs:725-737) issued before the first
+ *   modeset enables the CRTC. With the CRTC disabled the clip is 0x0 (drm_atomic_helper.c:
+ *   936-940), the plane is invisible and vop2_plane_atomic_check returns 0 -- a valid state
+ *   reported at KERN_ERR. kernel/patches/0041: DRM_DEBUG_ATOMIC.
+ * - "rockchip-dmc dmc: failed to get vop pn to msch rl": the table only feeds
+ *   set_msch_readlatency (rockchip_dmc_common.c:92-96), which only RK3399 installs; stock's dmc
+ *   node has no such property either (reference:2663-2682). kernel/patches/0045 looks it up only
+ *   where it has a user.
+ * - "cpu cpu0: failed to get cpu0 clk" / "cpu0 clk is not ready" / "failed to init cpufreq": a
+ *   DEFERRED probe, not a failure (the SCMI SMC transport registers after rockchip-cpufreq's
+ *   module_init; the re-probe succeeds and policy0 is up on cpufreq-dt). Gone with
+ *   kernel/patches/0035 (a deferral is reported through dev_err_probe). The "no CPU frequency
+ *   scaling" the fleet showed was userspace pinning scaling_min_freq = scaling_max_freq
+ *   (services/system/nova-tune-dvfs.service, which no longer writes the minimum; &cpu0_opp_table).
+ * ===========================================================================
+ */
+
+/*
+ * CRASH BUFFER ECC on the BSP track. The ramoops node itself is the VENDOR'S and arrives with
+ * the BSP base this DTS includes (rk3568-linux.dtsi -- kernel/patches/nova-os.config:54-55),
+ * not from this repository, so it is referenced BY PATH instead of redeclared: if the base
+ * ever moves or drops the node, dtc fails here loudly instead of quietly building a second,
+ * unreserved one somewhere else. Dumping the built BSP DTB shows the vendor node carries
+ * record-size/console-size/ftrace-size/pmsg-size and NO ecc-size
+ * (docs/BRIGHTSIGN_BSP_LESSONS.md:112-118), so the bad-boot console dump on this track had no
+ * error correction either -- the single-bit rot tools/kernel/compare-kernels.py:26 repairs by
+ * hand is what that looks like. Reed-Solomon costs no extra memory: the ECC bytes come out of
+ * each zone's own payload, so the vendor's 0xf0000 reservation and its zone layout are
+ * unchanged and only the usable payload per zone shrinks. Same value and reasoning as the
+ * mainline track (dts/rk3566-t40-mainline.dts, reserved-memory/ramoops@110000).
+ */
+&{/reserved-memory/ramoops@110000} {
+	ecc-size = <16>;
+};
+
+/*
+ * BRING-UP BISECTION, never in a shipped image. Defined by
+ * tools/kernel/t40_bootargs.py --diag-no-emmc, which tools/build/build.sh passes when
+ * NOVA_DIAG_NO_EMMC=1, and delivered in the generated rk3566-t40-bootargs.h this file
+ * already includes.
+ *
+ * WHY IT EXISTS. 6.12.69 stops on this board during the ASYNCHRONOUS eMMC card scan: the
+ * controller probe returns 0, no card is ever reported, no root is mounted, and the console
+ * goes silent while three unrelated initcalls are still in flight. With the eMMC out of the
+ * tree that scan never runs, so a kernel that then reaches late init was being stopped by the
+ * card scan, and one that still stops was not. Pair it with the bring-up console or the answer
+ * is another silent unit:
+ *
+ *   NOVA_DIAG_NO_EMMC=1 NOVA_EXTRA_CAPABILITIES=usb-gadget-console \
+ *   NOVA_EXTRA_BOOTARGS="console=ttyGS0 keep_bootcon ignore_loglevel initcall_debug" \
+ *     bash tools/build/build.sh t40
+ *
+ * There is no root without the eMMC, so the kernel will panic at VFS mount and reboot on
+ * panic=10. That is expected and is not the failure being measured: what is being measured is
+ * HOW FAR it gets, which the gadget console shows.
+ */
+#ifdef NOVA_T40_DIAG_NO_EMMC
+&sdhci {
+	status = "disabled";
+};
+#endif
+
+/*
+ * BRING-UP BISECTION, never in a shipped image. Defined by tools/kernel/t40_bootargs.py
+ * --diag-no-pmu (NOVA_DIAG_NO_PMU=1 in tools/build/build.sh), delivered the same way as
+ * NOVA_T40_DIAG_NO_EMMC above. Takes the CPU performance-monitor node (arm_pmu, rk356x.dtsi:
+ * arm,cortex-a55-pmu on SPIs 228-231, one per core) out of the tree, so the PMU driver
+ * probes nothing: no per-CPU PMU interrupts are requested and no CPU-PM notifier runs on
+ * idle entry. All three archived 6.12.69 failures on this board stop within three initcalls
+ * of armv8_pmu_driver_init (docs/T40_KERNEL_PARITY.md, 2026-09-13), and those are the PMU
+ * probe's asynchronous consequences. Nothing on the board needs the PMU to boot.
+ */
+#ifdef NOVA_T40_DIAG_NO_PMU
+&arm_pmu {
+	status = "disabled";
+};
+#endif
+
+/*
+ * BRING-UP BISECTION, never in a shipped image. Defined by tools/kernel/t40_bootargs.py
+ * --diag-emmc-52m (NOVA_DIAG_EMMC_52M=1 in tools/build/build.sh). Caps the eMMC at 52 MHz so
+ * 6.12's dwcmshc_rk3568_set_clock takes its `clock <= 52000000` branch, which DISABLES the DLL
+ * instead of resetting and starting it and never polls DWCMSHC_EMMC_DLL_STATUS0; the same
+ * threshold makes dwcmshc_rk35xx_postinit clear the HS200/HS400 and DDR capabilities, logging
+ * "Disabling HS200/HS400, frequency too low". 6.12 stops ~41 ms after the eMMC host registers,
+ * where 6.1 and 6.6 report `new HS200 MMC card` at ~45 ms, so the card scan's switch to HS200 is
+ * the leading suspect and this takes the whole >52 MHz path out of it. A unit that boots with
+ * this set has its answer; the cap itself is not shippable.
+ */
+#ifdef NOVA_T40_DIAG_EMMC_52M
+&sdhci {
+	max-frequency = <52000000>;
+};
+#endif
+
+/*
+ * RECOVERY/READER IMAGE ONLY, never shipped. Defined by tools/kernel/t40_bootargs.py
+ * --diag-no-ramoops (NOVA_DIAG_NO_RAMOOPS=1 in tools/build/build.sh).
+ *
+ * DRAM survives a reset on this board -- measured 2026-09-13: markers written into
+ * 0x00110000-0x001fffff came back intact after a plain reboot AND after a watchdog reset, and
+ * the region comes back full of the previous boot's console text. What does not work is pstore
+ * exposing that copy: /sys/fs/pstore is empty after every reset, including a deliberate panic.
+ * So the console of a kernel that WEDGED is still in memory, and the only thing that destroys it
+ * is the recovery kernel's own ramoops starting to write the same pages.
+ *
+ * Deleting the reservation here leaves those pages untouched, so bench/t40/memdump.c can read
+ * the failed boot's log out of them. A reader image is therefore the instrument this board has
+ * lacked all along: it needs no UART and no working pstore.
+ */
+#ifdef NOVA_T40_DIAG_NO_RAMOOPS
+/delete-node/ &ramoops;
+#endif

@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: GPL-2.0
+// Offline resource port from the captured T40 DT. All consumers stay disabled.
+// Include only with build-t40-mainline-dtb.sh ... --mpp-resources.
+//
+// The stock T40 DTB (the vendor's own, unpacked out of TAURUS-T40-V050100CN0701-STATIC
+// update.img: boot_a -> Android "second"/resource image -> resource_tool --unpack ->
+// rk-kernel.dtb) gives the MPP service SIX task queues and SIX reset groups, and wires
+// exactly six clients into them. tools/kernel/audit-t40-mpp-dtb.py checks that this file
+// reproduces all six, because a missing client is invisible in the DTB and only shows up as
+// librockchip_mpp's "mpp_platform: client N driver is not ready!" at runtime:
+//
+//   node 0  /vdpu@fdea0400   rockchip,vpu-decoder-v2        MPP_DEVICE_VDPU2    (1)
+//   node 1  /jpegd@fded0000  rockchip,rkv-jpeg-decoder-v1   MPP_DEVICE_RKJPEGD  (13)
+//   node 2  /vepu@fdee0000   rockchip,vpu-encoder-v2        MPP_DEVICE_VEPU2    (18)
+//   node 3  /rkvenc@fdf40000 rockchip,rkv-encoder-v1        MPP_DEVICE_RKVENC   (16)
+//   node 4  /rkvdec@fdf80200 rockchip,rkv-decoder-rk3568    MPP_DEVICE_RKVDEC   (9)
+//   node 5  /iep@fdef0000    rockchip,iep-v2                MPP_DEVICE_IEP2     (28)
+//
+// The compatible -> client-type mapping is the driver's own of_match_table:
+// mpp_vdpu2.c:724/707, mpp_jpgdec.c:802/785, mpp_vepu2.c:1020/995, mpp_rkvenc.c:1389/1380,
+// mpp_rkvdec2.c:1728/1665 and mpp_iep2.c:1081/1073 in rockchip-linux/kernel
+// 77168c8d5ab82399f65a80e9f807b50ba37cf483 (kernel/patches/mpp/source-lock.json); the client
+// numbers are enum MPP_DEVICE_TYPE, mpp_common.h:47-68. Note that RK3566 is rkv-encoder-*v1*,
+// so the driver that binds /rkvenc@fdf40000 is mpp_rkvenc.c, NOT mpp_rkvenc2.c
+// (rkv-encoder-v2, mpp_rkvenc2.c:2832 -- RK3588 and later).
+//
+// EVERY clock and reset below is the mainline dt-bindings symbol for the raw BSP ID the stock
+// DTB carries, because this DT is built against the mainline kernel, not the 4.19 BSP:
+// e.g. stock <&cru 0x103> is ACLK_RKVENC (259, dt-bindings/clock/rk3568-cru.h:323) and stock
+// <&cru 0x133> is SRST_A_RKVENC (307, rk3568-cru.h:775). Likewise every IOMMU here is the
+// MAINLINE compatible "rockchip,rk3568-iommu" (drivers/iommu/rockchip-iommu.c:1547), never
+// the BSP's "rockchip,iommu-v2", which nothing in mainline binds -- we run mainline's own
+// rockchip-iommu.c plus kernel/patches/mainline/0003 and 0004.
+/ {
+	nova_mpp_srv: mpp-srv {
+		compatible = "rockchip,mpp-service";
+		rockchip,resetgroup-count = <6>;
+		rockchip,taskqueue-count = <6>;
+		status = "disabled";
+	};
+
+	nova_jpegd: jpegd@fded0000 {
+		compatible = "rockchip,rkv-jpeg-decoder-v1";
+		reg = <0 0xfded0000 0 0x400>;
+		interrupts = <GIC_SPI 62 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&cru ACLK_JDEC>, <&cru HCLK_JDEC>;
+		clock-names = "aclk_vcodec", "hclk_vcodec";
+		resets = <&cru SRST_A_JDEC>, <&cru SRST_H_JDEC>;
+		reset-names = "video_a", "video_h";
+		power-domains = <&power RK3568_PD_RGA>;
+		iommus = <&nova_jpegd_mmu>;
+		rockchip,disable-auto-freq;
+		rockchip,resetgroup-node = <1>;
+		rockchip,taskqueue-node = <1>;
+		rockchip,srv = <&nova_mpp_srv>;
+		status = "disabled";
+	};
+
+	nova_jpegd_mmu: iommu@fded0480 {
+		compatible = "rockchip,rk3568-iommu";
+		reg = <0 0xfded0480 0 0x40>;
+		interrupts = <GIC_SPI 61 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "jpegd_mmu";
+		clocks = <&cru ACLK_JDEC>, <&cru HCLK_JDEC>;
+		clock-names = "aclk", "iface";
+		power-domains = <&power RK3568_PD_RGA>;
+		#iommu-cells = <0>;
+		status = "disabled";
+	};
+
+	nova_rkvdec: rkvdec@fdf80200 {
+		compatible = "rockchip,rkv-decoder-rk3568", "rockchip,rkv-decoder-v2";
+		reg = <0 0xfdf80200 0 0x400>;
+		interrupts = <GIC_SPI 91 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "irq_dec";
+		clocks = <&cru ACLK_RKVDEC>, <&cru HCLK_RKVDEC>,
+			 <&cru CLK_RKVDEC_CA>, <&cru CLK_RKVDEC_CORE>,
+			 <&cru CLK_RKVDEC_HEVC_CA>;
+		clock-names = "aclk_vcodec", "hclk_vcodec", "clk_cabac",
+			      "clk_core", "clk_hevc_cabac";
+		assigned-clocks = <&cru ACLK_RKVDEC>, <&cru CLK_RKVDEC_CA>,
+				  <&cru CLK_RKVDEC_CORE>, <&cru CLK_RKVDEC_HEVC_CA>;
+		assigned-clock-rates = <297000000 297000000 297000000 297000000>;
+		resets = <&cru SRST_A_RKVDEC>, <&cru SRST_H_RKVDEC>,
+			 <&cru SRST_RKVDEC_CA>, <&cru SRST_RKVDEC_CORE>,
+			 <&cru SRST_RKVDEC_HEVC_CA>;
+		reset-names = "video_a", "video_h", "video_cabac",
+			      "video_core", "video_hevc_cabac";
+		power-domains = <&power RK3568_PD_RKVDEC>;
+		iommus = <&nova_rkvdec_mmu>;
+		rockchip,normal-rates = <297000000 0 297000000 297000000 600000000>;
+		rockchip,advanced-rates = <396000000 0 396000000 396000000 600000000>;
+		rockchip,default-max-load = <2088960>;
+		rockchip,rcb-iova = <0x10000000 0x10000>;
+		rockchip,rcb-min-width = <512>;
+		rockchip,sram = <&nova_rkvdec_sram>;
+		rockchip,resetgroup-node = <4>;
+		rockchip,taskqueue-node = <4>;
+		rockchip,srv = <&nova_mpp_srv>;
+		status = "disabled";
+	};
+
+	nova_rkvdec_mmu: iommu@fdf80800 {
+		compatible = "rockchip,rk3568-iommu";
+		reg = <0 0xfdf80800 0 0x40>, <0 0xfdf80840 0 0x40>;
+		interrupts = <GIC_SPI 92 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "rkvdec_mmu";
+		clocks = <&cru ACLK_RKVDEC>, <&cru HCLK_RKVDEC>;
+		clock-names = "aclk", "iface";
+		power-domains = <&power RK3568_PD_RKVDEC>;
+		#iommu-cells = <0>;
+		status = "disabled";
+	};
+
+	// Task queue 3, MPP_DEVICE_RKVENC (16): the H.264/H.265 encoder. Nothing in mainline
+	// binds "rockchip,rkv-encoder-v1" -- the only driver for it is the out-of-tree
+	// rk_vcodec (mpp_rkvenc.c:1389), so this node needs mpp_rkvenc.o in
+	// kernel/patches/mpp/Kbuild as well as being present in the DTB.
+	nova_rkvenc: rkvenc@fdf40000 {
+		compatible = "rockchip,rkv-encoder-v1";
+		reg = <0 0xfdf40000 0 0x400>;
+		interrupts = <GIC_SPI 140 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "irq_enc";
+		clocks = <&cru ACLK_RKVENC>, <&cru HCLK_RKVENC>, <&cru CLK_RKVENC_CORE>;
+		clock-names = "aclk_vcodec", "hclk_vcodec", "clk_core";
+		assigned-clocks = <&cru ACLK_RKVENC>, <&cru CLK_RKVENC_CORE>;
+		assigned-clock-rates = <297000000 297000000>;
+		resets = <&cru SRST_A_RKVENC>, <&cru SRST_H_RKVENC>,
+			 <&cru SRST_RKVENC_CORE>;
+		reset-names = "video_a", "video_h", "video_core";
+		power-domains = <&power RK3568_PD_RKVENC>;
+		iommus = <&nova_rkvenc_mmu>;
+		// Stock also has operating-points-v2 = <&rkvenc_opp_table>, which is NOT ported:
+		// that table is nvmem-cells = <&pvtm> + rockchip,pvtm-voltage-sel +
+		// opp-microvolt = <0>, values only Rockchip's out-of-tree
+		// rockchip_opp_select.c fills in from OTP. Mainline's OPP core has no such
+		// thing and this board's DT has no OTP/PVTM nvmem cell, so the encoder runs at
+		// the assigned-clock-rates above -- which are exactly stock's own
+		// rockchip,normal-rates. audit-t40-mpp-dtb.py reports the omission every run.
+		venc-supply = <&vdd_logic>;
+		rockchip,normal-rates = <297000000 0 297000000>;
+		rockchip,resetgroup-node = <3>;
+		rockchip,taskqueue-node = <3>;
+		rockchip,srv = <&nova_mpp_srv>;
+		status = "disabled";
+	};
+
+	// Two MMU instances behind one node, like the RKVDEC MMU above.
+	nova_rkvenc_mmu: iommu@fdf40f00 {
+		compatible = "rockchip,rk3568-iommu";
+		reg = <0 0xfdf40f00 0 0x40>, <0 0xfdf40f40 0 0x40>;
+		interrupts = <GIC_SPI 141 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 142 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "rkvenc_mmu0", "rkvenc_mmu1";
+		clocks = <&cru ACLK_RKVENC>, <&cru HCLK_RKVENC>;
+		clock-names = "aclk", "iface";
+		power-domains = <&power RK3568_PD_RKVENC>;
+		// Mainline reads the first one (rockchip-iommu.c:1424 ->
+		// rk_iommu->reset_disabled, honoured at :512). The second is BSP-only and
+		// mainline ignores it; it is kept because it is what the hardware shipped with.
+		rockchip,disable-mmu-reset;
+		rockchip,enable-cmd-retry;
+		#iommu-cells = <0>;
+		status = "disabled";
+	};
+
+	// Task queue 5, MPP_DEVICE_IEP2 (28): the image-enhancement/deinterlace block. It is
+	// the sixth client the stock service wires up, so it is described here for
+	// completeness of the queue map; no profile enables it and no driver is built for it
+	// (mpp_iep2.o is not in kernel/patches/mpp/Kbuild), and librockchip_mpp does not probe
+	// client 28, so it is not one of the "driver is not ready" clients.
+	nova_iep: iep@fdef0000 {
+		compatible = "rockchip,iep-v2";
+		reg = <0 0xfdef0000 0 0x500>;
+		interrupts = <GIC_SPI 56 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&cru ACLK_IEP>, <&cru HCLK_IEP>, <&cru CLK_IEP_CORE>;
+		clock-names = "aclk", "hclk", "sclk";
+		resets = <&cru SRST_A_IEP>, <&cru SRST_H_IEP>, <&cru SRST_IEP_CORE>;
+		reset-names = "rst_a", "rst_h", "rst_s";
+		power-domains = <&power RK3568_PD_RGA>;
+		iommus = <&nova_iep_mmu>;
+		rockchip,resetgroup-node = <5>;
+		rockchip,taskqueue-node = <5>;
+		rockchip,srv = <&nova_mpp_srv>;
+		status = "disabled";
+	};
+
+	nova_iep_mmu: iommu@fdef0800 {
+		compatible = "rockchip,rk3568-iommu";
+		reg = <0 0xfdef0800 0 0x100>;
+		interrupts = <GIC_SPI 56 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "iep_mmu";
+		clocks = <&cru ACLK_IEP>, <&cru HCLK_IEP>;
+		clock-names = "aclk", "iface";
+		power-domains = <&power RK3568_PD_RGA>;
+		#iommu-cells = <0>;
+		status = "disabled";
+	};
+
+	nova_mpp_sram: sram@fdcc0000 {
+		compatible = "mmio-sram";
+		reg = <0 0xfdcc0000 0 0xb000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges = <0 0 0xfdcc0000 0xb000>;
+		status = "disabled";
+		nova_rkvdec_sram: rkvdec-sram@0 {
+			reg = <0 0xb000>;
+		};
+	};
+};
+
+// Reuse the same hardware node: never let Hantro and MPP own overlapping MMIO.
+&vpu {
+	compatible = "rockchip,vpu-decoder-v2";
+	reg = <0 0xfdea0400 0 0x400>;
+	interrupt-names = "irq_dec";
+	clock-names = "aclk_vcodec", "hclk_vcodec";
+	resets = <&cru SRST_A_VPU>, <&cru SRST_H_VPU>;
+	reset-names = "video_a", "video_h";
+	rockchip,resetgroup-node = <0>;
+	rockchip,taskqueue-node = <0>;
+	rockchip,srv = <&nova_mpp_srv>;
+	status = "disabled";
+};
+
+&vdpu_mmu {
+	interrupt-names = "vdpu_mmu";
+	status = "disabled";
+};
+
+// Task queue 2, MPP_DEVICE_VEPU2 (18): the JPEG/H.264 encoder half of the VPU. It is a
+// SEPARATE block from the decoder at fdea0400 -- stock puts it at fdee0000 on its own IOMMU
+// and its own clocks (ACLK_JENC/HCLK_JENC, PD_RGA), which is also where mainline already
+// describes it as the Hantro encoder "rockchip,rk3568-vepu" (rk356x-base.dtsi:622). So the
+// same rule as &vpu applies: reuse mainline's node rather than adding a second one at the
+// same MMIO, and let exactly one of Hantro and MPP own it.
+&vepu {
+	compatible = "rockchip,vpu-encoder-v2";
+	reg = <0 0xfdee0000 0 0x400>;
+	clock-names = "aclk_vcodec", "hclk_vcodec";
+	resets = <&cru SRST_A_JENC>, <&cru SRST_H_JENC>;
+	reset-names = "video_a", "video_h";
+	rockchip,disable-auto-freq;
+	rockchip,resetgroup-node = <2>;
+	rockchip,taskqueue-node = <2>;
+	rockchip,srv = <&nova_mpp_srv>;
+	status = "disabled";
+};
+
+&vepu_mmu {
+	interrupt-names = "vepu_mmu";
+	status = "disabled";
+};

@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * NovaStar T40 (RK3566 DDR4 V10) — Linux variant.
+ *
+ * Mirrors rk3566-evb1-ddr4-v10-linux.dts: pulls the EVB1 base dtsi + the
+ * shared rk3568-linux.dtsi, then layers the T40 hardware delta on top.
+ */
+
+/dts-v1/;
+
+#include "rk3566-evb1-ddr4-v10.dtsi"
+#include "rk3568-linux.dtsi"
+#include "rk3566-t40-ddr4-v10.dtsi"
+
+/ {
+	model = "Rockchip RK3566 T40 DDR4 V10 Linux Board";
+	compatible = "rockchip,rk3566-t40-ddr4-v10-linux", "rockchip,rk3566";
+};
