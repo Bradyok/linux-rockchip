@@ -270,10 +270,10 @@ static int rockchip_gpio_set_debounce(struct gpio_chip *gc,
 {
 	struct rockchip_pin_bank *bank = gpiochip_get_data(gc);
 	const struct rockchip_gpio_regs	*reg = bank->gpio_regs;
-	unsigned long flags, div_reg, freq, max_debounce;
+	unsigned long flags, div_reg, freq;
 	bool div_debounce_support;
 	unsigned int cur_div_reg;
-	u64 div;
+	u64 div, max_debounce;
 
 	div_debounce_support = (bank->gpio_type >= GPIO_TYPE_V2) && !IS_ERR(bank->db_clk);
 	if (debounce && div_debounce_support) {
@@ -291,9 +291,10 @@ static int rockchip_gpio_set_debounce(struct gpio_chip *gc,
 
 		div = (u64)debounce * freq;
 		if (bank->gpio_type == GPIO_TYPE_V2)
-			div_reg = DIV_ROUND_CLOSEST_ULL(div, USEC_PER_SEC) - 1;
+			div_reg = DIV_ROUND_CLOSEST_ULL(div, USEC_PER_SEC);
 		else
-			div_reg = DIV_ROUND_CLOSEST_ULL(div, USEC_PER_SEC / 2) - 1;
+			div_reg = DIV_ROUND_CLOSEST_ULL(div, USEC_PER_SEC / 2);
+		div_reg = div_reg ? div_reg - 1 : 0;
 	}
 
 	raw_spin_lock_irqsave(&bank->slock, flags);
